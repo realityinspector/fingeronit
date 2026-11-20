@@ -6,7 +6,7 @@ This directory is fingeronit: a Touch ID lock in front of a personal mail CLI (H
 
 - **Get mail only through `bin/fingeronit ask`.** Each request names a purpose and up to 3 narrow lookups: one full address, a few topic words, a time window, a few threads. Your human approves it at `fingeronit desk` with Touch ID and sees the results before you do. Run `bin/fingeronit ask --help` for the rules, and `--check` to test a request without asking.
 - **Ask for what the task needs, nothing more.** A refusal, a "no", or kept results are answers. Do not retry with a broader or reworded request to get around them.
-- **Exit code 75 means no desk is open.** Tell your human to run `./fingeronit desk` in their own Terminal.
+- **Exit code 75 means no desk is open.** Tell your human to run `./fingeronit-desk.sh` in their own Terminal.
 - **Setup you may run:** `bin/build`, `bin/fingeronit doctor`, `status`, `version`, `help`. Your human signs in (`./fingeronit`) and runs `sudo bin/install-keeper` themselves.
 
 ## Never

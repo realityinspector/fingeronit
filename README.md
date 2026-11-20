@@ -112,17 +112,16 @@ Files go to `/usr/local/libexec/fingeronit` (root-owned): the keeper, `hey`, `se
 Point an agent at this repo and say "set it up and use it". The agent can build it, check it, and ask for mail. It can never open the door itself.
 
 1. **The agent sets up:** `bin/build`, then `bin/fingeronit doctor`.
-2. **You sign in once:** `./fingeronit` in your own Terminal. Optionally run `sudo bin/install-keeper`.
-3. **You open the desk:** `./fingeronit desk` in a Terminal window you keep open while the agent works.
-4. **The agent asks:**
+2. **You run one script:** `./fingeronit-desk.sh` in your own Terminal. It builds fingeronit if needed, signs you in the first time (HEY or Gmail), then opens the desk. Keep that window open while the agent works. Optionally run `sudo bin/install-keeper` too.
+3. **The agent asks:**
 
    ```sh
    bin/fingeronit ask --purpose "Find the invoice Acme sent for order 4471" \
      --from billing@acme.example --about "invoice 4471" --days 30 --max 2 --read
    ```
 
-5. **You decide, twice.** The desk shows the purpose and each lookup in plain words. `y` raises Touch ID with a four-letter code that the desk also shows. The door opens for that request alone, runs only its searches, and shuts. Then you see each thread's date, sender and subject, and choose whether it goes to the agent.
-6. **The agent gets JSON:** each thread's id, date, sender and subject, plus text with `--read`. Attachments never go to agents.
+4. **You decide, twice.** The desk shows the purpose and each lookup in plain words. `y` raises Touch ID with a four-letter code that the desk also shows. The door opens for that request alone, runs only its searches, and shuts. Then you see each thread's date, sender and subject, and choose whether it goes to the agent.
+5. **The agent gets JSON:** each thread's id, date, sender and subject, plus text with `--read`. Attachments never go to agents.
 
 **What an agent may ask for.** A request is wrapped so it cannot grow:
 
@@ -195,6 +194,7 @@ If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AG
 
 | Path | What it is |
 | --- | --- |
+| `fingeronit-desk.sh` | One step for you: build, first sign-in, then the desk. |
 | `bin/fingeronit` | The CLI and menu (bash), and the provider table. |
 | `lib/keeper` | Holds an open login; runs `hey` or `gmail.py` only for its ticket (bash). Mirrors the provider table. |
 | `lib/providers/gmail.py` | The Gmail provider: a CLI with the same JSON shapes as `hey`'s, on `/usr/bin/python3`. |
