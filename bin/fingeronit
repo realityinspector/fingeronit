@@ -156,7 +156,7 @@ provider_load() {
 }
 
 need_tools() {
-  provider_present || die "$([[ "$PROVIDER" == gmail ]] && printf 'lib/providers/gmail.py is missing' || printf 'libexec/hey is missing')"
+  provider_present || die "$([[ "$PROVIDER" == gmail ]] && printf 'lib/providers/gmail.py is missing' || printf 'libexec/hey is missing. Run bin/build first.')"
   [[ -x "$TOUCH" ]] || die "bin/finger-touch is missing. Run bin/build first."
 }
 
