@@ -29,10 +29,12 @@ from datetime import datetime, timedelta, timezone
 
 # Code ceilings. lockenv.cfg can only lower them.
 CEILING = {"agent_max_days": 365, "agent_max_threads": 10,
-           "agent_max_lookups": 5, "agent_max_chars": 60000}
+           "agent_max_lookups": 5, "agent_max_chars": 200000}
 DEFAULTS = {"agent_max_days": 90, "agent_max_threads": 5,
-            "agent_max_lookups": 3, "agent_max_chars": 20000}
+            "agent_max_lookups": 3, "agent_max_chars": 60000}
 DEFAULT_MAX = 3
+DEFAULT_CHARS = 20000
+MIN_CHARS = 1000
 MAX_WORDS = 6
 
 ADDRESS = re.compile(r"^[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$")
@@ -98,6 +100,12 @@ def from_args(argv):
             if req["purpose"] is not None:
                 raise Refused("give --purpose once")
             req["purpose"] = value(a)
+        elif a == "--chars":
+            if "chars" in req:
+                raise Refused("give --chars once: it is for the whole request")
+            req["chars"] = value(a)
+        elif a in ("--newest", "--oldest"):
+            cur["keep"] = a[2:]
         elif a in ("--from", "--to"):
             key = a[2:]
             if key in cur:
@@ -155,7 +163,7 @@ def check_lookup(lk, n, lim):
     where = "lookup %d: " % n
     if not isinstance(lk, dict):
         raise Refused(where + "must be an object")
-    extra = set(lk) - {"from", "to", "about", "days", "max", "want"}
+    extra = set(lk) - {"from", "to", "about", "days", "max", "want", "keep"}
     if extra:
         raise Refused(where + "unknown field %s" % ", ".join(sorted(extra)))
     have = [k for k in ("from", "to") if lk.get(k)]
@@ -207,14 +215,17 @@ def check_lookup(lk, n, lim):
     want = lk.get("want", "list")
     if want not in ("list", "read"):
         raise Refused(where + "want is list (date, sender, subject) or read (also the text)")
+    keep = lk.get("keep", "newest")
+    if keep not in ("newest", "oldest"):
+        raise Refused(where + "keep is newest (the end of each thread, the default) or oldest")
     return {"dir": direction, "address": addr, "about": words,
-            "days": days, "max": cap, "want": want}
+            "days": days, "max": cap, "want": want, "keep": keep}
 
 
 def check(req, lim):
     if not isinstance(req, dict):
         raise Refused("a request is an object with purpose and lookups")
-    extra = set(req) - {"purpose", "lookups"}
+    extra = set(req) - {"purpose", "lookups", "chars"}
     if extra:
         raise Refused("unknown field %s" % ", ".join(sorted(extra)))
     purpose = check_purpose(req.get("purpose"))
@@ -227,14 +238,22 @@ def check(req, lim):
     keys = [json.dumps(x, sort_keys=True) for x in out]
     if len(set(keys)) != len(keys):
         raise Refused("the same lookup twice")
-    return {"purpose": purpose, "lookups": out}
+    top = lim["agent_max_chars"]
+    chars = _int(req.get("chars", min(DEFAULT_CHARS, top)), "--chars")
+    if not MIN_CHARS <= chars <= top:
+        raise Refused("--chars must be %d to %d (characters of text for the whole request)"
+                      % (MIN_CHARS, top))
+    return {"purpose": purpose, "lookups": out, "chars": chars}
 
 
 # ---------------------------------------------------------------- telling the human
 
 def one_line(lk):
     who = ("from " if lk["dir"] == "from" else "to ") + lk["address"]
-    what = "date, sender, subject" if lk["want"] == "list" else "date, sender, subject, and text"
+    if lk["want"] == "list":
+        what = "date, sender, subject"
+    else:
+        what = "date, sender, subject, and text (%s part kept)" % lk.get("keep", "newest")
     return 'mail %s about "%s", last %d days, up to %d thread%s: %s' % (
         who, " ".join(lk["about"]), lk["days"], lk["max"], "" if lk["max"] == 1 else "s", what)
 
@@ -244,8 +263,8 @@ def describe(job, lim):
     for n, lk in enumerate(job["lookups"], 1):
         lines.append("  %d. %s" % (n, one_line(lk)))
     if any(lk["want"] == "read" for lk in job["lookups"]):
-        lines.append("  Text is cut to %d characters in all. Attachments never go to agents."
-                     % lim["agent_max_chars"])
+        lines.append("  Text: up to %d characters in all. A thread found twice is sent once."
+                     " Attachments never go to agents." % job.get("chars", DEFAULT_CHARS))
     return "\n".join(lines)
 
 
@@ -391,7 +410,7 @@ def pick(job, i, text, now=None):
 
 def answer(job, work, lim):
     out = {"ok": True, "purpose": job["purpose"], "lookups": []}
-    reads = []
+    reads, first, read_first = [], {}, {}
     for i, lk in enumerate(job["lookups"]):
         entry = {"asked": one_line(lk), "threads": [], "more_matched": False}
         try:
@@ -410,22 +429,36 @@ def answer(job, work, lim):
             if len(parts) != 4:
                 continue
             t = {"id": parts[0], "date": parts[1], "from": parts[2], "subject": parts[3]}
+            tid = parts[0]
+            # A thread an earlier lookup already sent is pointed at, not sent twice.
             if lk["want"] == "read":
-                reads.append((t, "%s/t%d_%s.md" % (work, i, parts[0])))
+                if tid in read_first:
+                    t["same_as_lookup"] = read_first[tid]
+                else:
+                    read_first[tid] = i + 1
+                    reads.append((t, "%s/t%d_%s.md" % (work, i, tid), lk.get("keep", "newest")))
+            elif tid in first:
+                t["same_as_lookup"] = first[tid]
+            first.setdefault(tid, i + 1)
             entry["threads"].append(t)
         out["lookups"].append(entry)
     if reads:
-        each = max(200, lim["agent_max_chars"] // len(reads))
-        for t, path in reads:
+        budget = min(job.get("chars", DEFAULT_CHARS), lim["agent_max_chars"])
+        each = max(200, budget // len(reads))
+        for t, path, keep in reads:
             try:
                 with open(path, encoding="utf-8", errors="replace") as f:
-                    body = f.read(each + 1)
+                    body = f.read(4000000)
             except OSError:
                 t["text"] = None
                 t["error"] = "could not read this thread"
                 continue
+            t["text_length"] = len(body)
             if len(body) > each:
-                body = body[:each] + "\n[cut at %d characters]" % each
+                if keep == "oldest":
+                    body = body[:each] + "\n[cut here: %d later characters not sent]" % (len(body) - each)
+                else:
+                    body = "[%d earlier characters not sent]\n" % (len(body) - each) + body[-each:]
             t["text"] = body
     out["note"] = "Approved once, for this purpose only. Attachments are never sent to agents."
     return out
@@ -441,8 +474,10 @@ def review(ans):
             lines.append("     nothing matched")
         for t in lk.get("threads", []):
             size = ""
-            if t.get("text") is not None and "text" in t:
-                size = "  (%d characters of text)" % len(t["text"])
+            if t.get("same_as_lookup"):
+                size = "  (same thread as lookup %d, sent once)" % t["same_as_lookup"]
+            elif t.get("text") is not None and "text" in t:
+                size = "  (%d of %d characters of text)" % (len(t["text"]), t.get("text_length", 0))
             lines.append("     %s  %s  %s%s" % (t["date"], t["from"] or "?", t["subject"], size))
         if lk.get("more_matched"):
             lines.append("     (more matched; only these are sent)")

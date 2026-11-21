@@ -3172,15 +3172,23 @@ cmd_ask_help() {
 fingeronit ask — for agents. Ask your human for one narrow mail lookup.
 
   fingeronit ask --purpose "SENTENCE" (--from ADDR | --to ADDR) --about "WORDS"
-                 --days N [--max N] [--read] [--then ...next lookup...]
-                 [--check] [--wait SECONDS]
+                 --days N [--max N] [--read [--newest | --oldest]]
+                 [--then ...next lookup...] [--chars N] [--check] [--wait SECONDS]
   fingeronit ask --json < request.json
 
 Every lookup names one full address, one to six words about the topic, and a
 time window. --from is mail that address sent; --to is mail sent to it. You get
 up to --max threads (default 3): date, sender and subject, plus the text with
 --read. --then starts another lookup in the same request (3 at most), for the
-same purpose. Your human sees the purpose and every lookup, approves with Touch
+same purpose.
+
+Text: --chars N is the budget for the whole request (default 20000, up to
+agent_max_chars in lockenv.cfg, 60000 unless your human changed it). It is
+split evenly across the threads read. A long thread keeps its newest end by
+default (--newest), so the latest message is never the part cut; --oldest
+keeps the start. A thread found by two lookups is read and sent once; the
+second lookup points at the first ("same_as_lookup"). Each text says how many
+characters were left out, and "text_length" is the whole thread's length. Your human sees the purpose and every lookup, approves with Touch
 ID, sees what matched, and decides whether it goes to you. Attachments never do.
 
 --check only checks the request and prints what your human would read.
@@ -3344,7 +3352,7 @@ desk_next() {
 # Open the door for one approved request, run its searches, shut the door.
 # What comes back waits in DESK_ANSWER until you decide.
 desk_run() {
-  local name="$1" job="$2" work reason n i st line tid at rest want
+  local name="$1" job="$2" work reason n i st line tid at rest want seen=""
   local -a sargs
   work="$LIVE/desk"
   DESK_ANSWER=""
@@ -3383,6 +3391,9 @@ desk_run() {
     if [[ "$want" == read ]]; then
       while IFS=$'\t' read -r -u 4 tid at rest; do
         [[ -n "$at" && "$tid" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || continue
+        # A thread an earlier lookup already read is sent once.
+        [[ " $seen " == *" $tid "* ]] && continue
+        seen="$seen $tid"
         run_hey mail thread read "$tid" --markdown > "$work/t${i}_$tid.md" 2> /dev/null \
           || shred_path "$work/t${i}_$tid.md"
       done 4< "$work/l$i.tsv"

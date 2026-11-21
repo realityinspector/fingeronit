@@ -132,7 +132,12 @@ Point an agent at this repo and say "set it up and use it". The agent can build 
   - A cap: `--max` threads, 5 at most, default 3.
 - **A request holds up to 3 lookups**, chained with `--then`. One fingerprint covers them all, for one stated purpose.
 - **Broad purposes are refused**, such as "all emails", "every subject", "export", "dump" or "ever".
-- **Results are checked, not trusted.** fingeronit keeps only threads that really are from the named address and inside the window. Search snippets are dropped. `--read` text is capped at 20,000 characters for the whole request.
+- **Results are checked, not trusted.** fingeronit keeps only threads that really are from the named address and inside the window. Search snippets are dropped.
+- **The agent controls how much text, within your cap.**
+  - `--chars N` sets the text budget for the whole request: 20,000 by default, up to `agent_max_chars` (60,000).
+  - A long thread keeps its newest end, so the latest message survives the cut. `--oldest` keeps the start instead.
+  - A thread found by two lookups is sent once.
+  - Each text says how much was left out.
 - **One approval answers one request.** Nothing is cached. The next request needs your finger again.
 - **The limits live in `lockenv.cfg`** (`agent_max_days`, `agent_max_threads`, `agent_max_lookups`, `agent_max_chars`). Settings there can only lower the ceilings built into `lib/job.py`.
 

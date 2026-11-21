@@ -164,10 +164,55 @@ class AnswerTests(unittest.TestCase):
             ans = job.answer(j, d, lim)
         ts = ans["lookups"][0]["threads"]
         self.assertEqual([t["id"] for t in ts], ["a1", "a2"])
-        self.assertIn("[cut at 500 characters]", ts[0]["text"])
+        self.assertTrue(ts[0]["text"].startswith("[4500 earlier characters not sent]"))
+        self.assertEqual(ts[0]["text_length"], 5000)
         self.assertIsNone(ts[1]["text"])
         self.assertTrue(ans["lookups"][0]["more_matched"])
         self.assertIn("nothing matched", job.review({"lookups": [{"asked": "x", "threads": []}]}))
+
+    def write(self, d, name, text):
+        with open(os.path.join(d, name), "w") as f:
+            f.write(text)
+
+    def test_newest_end_kept_by_default_oldest_on_request(self):
+        body = "OLD-START " + "x" * 3000 + " NEW-END"
+        for keep, want_in, want_out in (("newest", "NEW-END", "OLD-START"),
+                                         ("oldest", "OLD-START", "NEW-END")):
+            j = job.check(dict(req(lookup(want="read", keep=keep)), chars=1000), LIM)
+            with tempfile.TemporaryDirectory() as d:
+                self.write(d, "l0.tsv", "a1\t2026-11-20 10:16\tbilling@acme.example\tS\n")
+                self.write(d, "t0_a1.md", body)
+                text = job.answer(j, d, LIM)["lookups"][0]["threads"][0]["text"]
+            self.assertIn(want_in, text)
+            self.assertNotIn(want_out, text)
+
+    def test_a_thread_found_twice_is_sent_once(self):
+        j = job.check(dict(req(lookup(want="read"), lookup(about=["house"], want="read")),
+                           chars=4000), LIM)
+        with tempfile.TemporaryDirectory() as d:
+            row = "a1\t2026-11-20 10:16\tbilling@acme.example\tS\n"
+            self.write(d, "l0.tsv", row)
+            self.write(d, "l1.tsv", row + "a2\t2026-11-19 15:11\tbilling@acme.example\tT\n")
+            self.write(d, "t0_a1.md", "y" * 10000)
+            self.write(d, "t1_a2.md", "z" * 10000)
+            ans = job.answer(j, d, LIM)
+        one, two = ans["lookups"][0]["threads"], ans["lookups"][1]["threads"]
+        self.assertEqual(two[0]["same_as_lookup"], 1)
+        self.assertNotIn("text", two[0])
+        # The 4000 characters are split between the two different threads only.
+        self.assertTrue(one[0]["text"].endswith("y" * 2000))
+        self.assertTrue(two[1]["text"].endswith("z" * 2000))
+
+    def test_chars_is_a_bounded_param(self):
+        self.assertEqual(job.check(req(), LIM)["chars"], 20000)
+        self.assertEqual(job.check(dict(req(), chars=60000), LIM)["chars"], 60000)
+        for bad in (999, 60001, "lots"):
+            with self.assertRaises(job.Refused):
+                job.check(dict(req(), chars=bad), LIM)
+        r = job.from_args(["--purpose", PURPOSE, "--chars", "40000", "--from", "a@b.example",
+                           "--about", "invoice", "--days", "3", "--read", "--oldest"])
+        j = job.check(r, LIM)
+        self.assertEqual((j["chars"], j["lookups"][0]["keep"]), (40000, "oldest"))
 
     def test_failed_search_says_so(self):
         j = job.check(req(), LIM)
