@@ -31,7 +31,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from job import ADDRESS, Refused  # noqa: E402
+from job import ADDRESS, Refused, cfg_lines, local_of  # noqa: E402
 
 CEILING = {"agent_draft_max_recipients": 20, "agent_draft_max_body": 100000,
            "agent_draft_max_files": 20, "agent_drafts_per_hour": 20}
@@ -61,24 +61,21 @@ def limits_from(cfg_path, provider=None):
     out["folders"] = []
     out["agent_draft_max_mb"] = PROVIDER_MB.get(provider or "")
     own_mb = None
-    try:
-        with open(cfg_path) as f:
-            for line in f:
-                key, sep, val = line.partition("=")
-                key, val = key.strip(), val.strip()
-                if not sep:
-                    continue
-                if key in CEILING and val.isdigit():
-                    out[key] = max(1, min(int(val), CEILING[key]))
-                elif key == "agent_draft_max_mb" and val.isdigit() and int(val) > 0:
-                    own_mb = int(val)
-                elif key == "agent_draft_folders":
-                    for p in val.split(":"):
-                        p = p.strip()
-                        if p:
-                            out["folders"].append(os.path.realpath(os.path.expanduser(p)))
-    except OSError:
-        pass
+    for line in cfg_lines(cfg_path):
+        key, sep, val = line.partition("=")
+        key, val = key.strip(), val.strip()
+        if not sep:
+            continue
+        if key in CEILING and val.isdigit():
+            out[key] = max(1, min(int(val), CEILING[key]))
+        elif key == "agent_draft_max_mb" and val.isdigit() and int(val) > 0:
+            own_mb = int(val)
+        elif key == "agent_draft_folders":
+            # Folders add up across lockenv.cfg and lockenv.local.cfg.
+            for p in val.split(":"):
+                p = os.path.realpath(os.path.expanduser(p.strip())) if p.strip() else ""
+                if p and p not in out["folders"]:
+                    out["folders"].append(p)
     if own_mb is not None:
         cap = out["agent_draft_max_mb"]
         out["agent_draft_max_mb"] = own_mb if cap is None else min(own_mb, cap)
@@ -404,8 +401,14 @@ def outside(job):
 
 
 def allow(cfg_path, folders):
-    """Add folders to agent_draft_folders. The desk calls this only after the
-    human chose to allow them for good, and the draft was saved with Touch ID."""
+    """Add folders to agent_draft_folders in lockenv.local.cfg (your own settings,
+    not in git). The desk calls this only after the human chose to allow them for
+    good, and the draft was saved with Touch ID."""
+    cfg_path = local_of(cfg_path)
+    if not os.path.exists(cfg_path):
+        fd = os.open(cfg_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, LOCAL_HEAD.encode())
+        os.close(fd)
     keep = []
     for f in folders:
         f = os.path.realpath(f)
@@ -429,7 +432,12 @@ def allow(cfg_path, folders):
     tmp = cfg_path + ".new"
     with open(tmp, "w") as fh:
         fh.write("\n".join(lines))
+    os.chmod(tmp, 0o600)
     os.replace(tmp, cfg_path)
+
+
+LOCAL_HEAD = ("# Your own fingeronit settings. Not in git. Read after lockenv.cfg, so a line\n"
+              "# here wins. The desk's \"a\" and fingeronit nl write here.\n")
 
 
 def provider_args(job):

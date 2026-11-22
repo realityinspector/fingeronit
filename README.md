@@ -84,6 +84,8 @@ Through the keeper, `gmail` may do only: `search`, `thread read`, `attachment li
 | `fingeronit status` | Provider, seal, door and keeper state. Never unlocks. |
 | `fingeronit doctor` | Checks the hey binary's checksum, the flags fingeronit relies on in each provider, and tools. Skips Gmail with a clear line if `lib/providers/gmail.py` is missing. Never unlocks. Run it after HEY or gmail.py changes. |
 | `fingeronit login [--provider hey\|gmail] [--client FILE] [NAME]` | Sign in. The default instance is `temp`, the default provider `hey`. `--client` is your Google OAuth client file, for Gmail. |
+| `fingeronit nl "find my Hyatt rewards number"` | Plain language, through a model on this Mac (Ollama). You see the exact command and say yes; a search needs Touch ID; an answer must be quoted from the mail. See [docs/local.md](docs/local.md). |
+| `fingeronit find --sender WHO [--about WORDS] [--read]` | Your own search, by address, domain or name, with Touch ID. `--help` lists the flags. |
 | `fingeronit desk [NAME]` | Lets agents ask. You approve each request with Touch ID, then choose whether its results go to the agent. |
 | `fingeronit ask ...` | For agents: one narrow lookup, waiting on your approval. `--help` lists the rules. |
 | `fingeronit draft ...` | For agents: one HEY draft, with attachments, waiting on your approval. It never sends. |
@@ -110,6 +112,22 @@ Without the keeper, an open door is a folder your user owns, so your other progr
 - anything else running as you can ask the door to close, and nothing more.
 
 Files go to `/usr/local/libexec/fingeronit` (root-owned): the keeper, `hey`, `seal`, and `gmail.py` when `lib/providers/gmail.py` exists. The installer checks the HEY binary against its checksum, has `visudo` check the rule before adding it, and ends with a self-test. Run it again after updating HEY, gmail.py or fingeronit. It runs a script from your own checkout as root, so read it first, and keep the checkout writable only by you.
+
+## Ask in plain language
+
+```sh
+fingeronit nl "find all the emails from Hyatt"
+fingeronit nl "what's my Hyatt Global Rewards number"
+fingeronit nl "close the session after 10 idle minutes"
+```
+
+- **A model on this Mac** ([Ollama](https://ollama.com), `gemma4:12b-it-qat` by default) turns your sentence into a fingeronit command.
+- **You see the exact command first** and say yes. A search still needs Touch ID.
+- **For a question,** the model reads the threads it found and answers only with a quote that fingeronit checks is really in the mail.
+- **It only reads mail and changes fingeronit's settings.** It cannot send, reply, delete or move mail.
+- **Mail text never leaves the Mac:** `local_url` must point at this machine.
+
+Setup, model choice, and what each failure means: [docs/local.md](docs/local.md). The same search without a model: `fingeronit find --help`.
 
 ## Let an agent use it
 
@@ -243,6 +261,8 @@ If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AG
 | `tests/test_job.py` | Unit tests for the agent request rules. |
 | `lib/thread.py` | Turns a thread's JSON into text: From/To/Cc/Bcc headers, and clean mode (the default; `--full` turns it off). Tested by `tests/test_thread.py`. |
 | `docs/gmail.md` | How to make your own Google OAuth client. |
+| `lib/local.py`, `docs/local.md` | `fingeronit nl`: the local model's two small jobs, and the guide. Tested by `tests/test_local.py` against a fake Ollama. |
+| `lockenv.local.cfg` | Your own settings: the desk's "always allow" folders and `fingeronit nl` changes. Read after `lockenv.cfg`. Not in git. |
 | `lockenv.cfg` | The pinned HEY release and checksums, `idle_minutes`, and the agent limits. |
 | `docs/fingeronit.svg` | The diagram above. |
 | `libexec/hey`, `bin/finger-touch`, `bin/finger-seal` | Built by `bin/build`. Not in git. |

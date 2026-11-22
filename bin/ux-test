@@ -191,6 +191,11 @@ elif sys.argv[1] == "news@example.com":
     newsc = {"id": 42, "name": "News", "email_address": "News@example.com"}
     data = [row(111, "Alpha note", 3, creator=newsc), row(222, "Beta note", 10, False),
             row(333, "Gamma note", 20), row(444, "Ancient note", 40)]
+elif sys.argv[3].startswith("hyatt"):
+    woh = {"id": 50, "name": "World of Hyatt", "email_address": "hyatt@email.hyatt.com"}
+    data = [row(1201, "Your World of Hyatt account", 20, creator=woh),
+            row(1202, "Hyatt offers", 50, creator={"id": 51, "name": "Hyatt", "email_address": "offers@hyatt.com"}),
+            row(1203, "Not from them", 5, creator={"id": 52, "name": "Pat", "email_address": "pat@example.com"})]
 elif sys.argv[1] == "first@example.com":
     data = [row(501, "First recent", 2), row(777, "Shared thread", 5), row(502, "First ancient", 400)]
 elif sys.argv[1] == "second@example.org":
@@ -424,6 +429,7 @@ make_root() {
   cp "$HERE/../lib/job.py" "$ROOT/lib/job.py"
   cp "$HERE/../lib/draft.py" "$ROOT/lib/draft.py"
   cp "$HERE/../lib/thread.py" "$ROOT/lib/thread.py"
+  cp "$HERE/../lib/local.py" "$ROOT/lib/local.py"
   chmod 700 "$ROOT/lib/keeper"
   chmod 700 "$ROOT/bin/fingeronit"
   ln -s bin/fingeronit "$ROOT/fingeronit"
@@ -528,6 +534,105 @@ def drive(root, args, steps, timeout):
             pass
         raise
     return code, text_of(buf)
+
+def local_nl(root):
+    """fingeronit nl and find: a local model plans, Python checks, the human says yes."""
+    import json, socket, threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    replies, seen = [], []
+    class Fake(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+        def reply(self, obj):
+            data = json.dumps(obj).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        def do_GET(self):
+            self.reply({"models": [{"name": "gemma4:12b-it-qat"}]})
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.reply({"message": {"content": json.dumps(replies.pop(0) if replies else {})}})
+    srv = HTTPServer(("127.0.0.1", 0), Fake)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    cfg = os.path.join(root, "lockenv.cfg")
+    base = open(cfg).read() if os.path.exists(cfg) else ""
+    def use(port):
+        with open(cfg, "w") as f:
+            f.write(base + "\nlocal_url = http://127.0.0.1:%d\nlocal_timeout = 20\n" % port)
+    use(srv.server_port)
+    def plan(**kw):
+        p = {"intent": "find", "sender": "", "words": [], "days": 0, "want": "list", "question": "",
+             "setting": "", "value": ""}
+        p.update(kw)
+        return p
+
+    # A fact: two lookups under one Touch ID, then an answer the mail bears out.
+    replies[:] = [plan(sender="Hyatt", words=["global", "rewards", "number"], days=3650, want="read",
+                       question="When is the meeting?"),
+                  {"found": True, "answer": "Monday at ten", "quote": "the meeting is on Monday at ten."}]
+    def planned(root, slice_):
+        for want in ('named or addressed "hyatt" about "global rewards"', 'named or addressed "hyatt", last',
+                     "Same as: fingeronit find --sender hyatt --about 'global rewards'", "looks for: When is the meeting?"):
+            must(want in slice_, "the plan did not show %r: %s" % (want, slice_))
+        must(not live_lock(root), "the door opened before the human said yes")
+    code, text = drive(root, ["nl", "what's my Hyatt Global Rewards number"], [
+        {"wait": "Do it? [y/N] ", "check": planned, "send": "y\r"},
+        {"wait": "Answer: Monday at ten"},
+    ], 60)
+    must(code == 0, "nl exit %s: %s" % (code, text))
+    must("Your World of Hyatt account" in text and "Hyatt offers" in text, "the Hyatt threads were not listed")
+    must("Not from them" not in text, "a thread whose sender is not Hyatt got through: %s" % text)
+    must("SECRET-BODY" not in text, "search snippets were shown")
+    must(not live_lock(root) and not live_cred(root), "the door stayed open")
+    must(not [d for d in os.listdir(os.path.join(root, "var")) if d.startswith("nl.")], "the answer was left on disk")
+    extract = seen[1]["messages"][1]["content"]
+    must("Not from them" not in extract and len(extract) < 6000, "the extract prompt was too big or wrong")
+    log = open(os.path.join(root, "var/instances/temp/audit.log")).read()
+    must(" find " in log, "the find was not audited")
+
+    # A made-up answer is thrown away.
+    replies[:] = [plan(sender="hyatt", want="read", question="What is my member number?"),
+                  {"found": True, "answer": "512345678", "quote": "Your member number is 512345678."}]
+    code, text = drive(root, ["nl", "what is my hyatt member number"], [
+        {"wait": "Do it? [y/N] ", "send": "y\r"}, {"wait": "Not found."}], 60)
+    must(code == 6 and "thrown away" in text, "a made-up answer was shown: %s %s" % (code, text))
+
+    # A setting, with the change shown first.
+    replies[:] = [plan(intent="config", setting="idle_minutes", value="7 minutes")]
+    code, text = drive(root, ["nl", "close the session after 7 idle minutes"], [
+        {"wait": "Do it? [y/N] ", "send": "y\r"}, {"wait": "Saved in lockenv.local.cfg"}], 30)
+    must(code == 0 and "after: idle_minutes = 7" in text, "setting: %s %s" % (code, text))
+    must("idle_minutes = 7" in open(os.path.join(root, "lockenv.local.cfg")).read() and
+         "idle_minutes = 7" not in open(cfg).read(), "the setting was not saved in lockenv.local.cfg")
+    base = open(cfg).read()
+
+    # Saying no runs nothing; sending is not possible.
+    replies[:] = [plan(sender="hyatt")]
+    code, text = drive(root, ["nl", "emails from hyatt"], [{"wait": "Do it? [y/N] ", "send": "n\r"},
+                                                            {"wait": "Nothing ran."}], 30)
+    must(code == 0, "a no still ran something")
+    replies[:] = [plan(intent="help")]
+    code, text = drive(root, ["nl", "reply to Pat and say yes"], [{"wait": "not something fingeronit can do"}], 30)
+    must(code == 4 and "never sends" in text, "a send was not turned down: %s" % text)
+
+    # Ollama is not running: told what to do, nothing opened.
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    use(port)
+    code, text = drive(root, ["nl", "emails from hyatt"], [{"wait": "Ollama is not running"}], 30)
+    must(code == 3 and "open -a Ollama" in text and not live_lock(root), "ollama down: %s %s" % (code, text))
+    srv.shutdown()
+
+    # find, with no model at all: every message shows To, Cc and Bcc.
+    code, text = drive(root, ["find", "--sender", "hyatt", "--max", "1", "--read"], [{"wait": "1 thread."}], 60)
+    must(code == 0 and "Cc: Lee <lee@example.com>" in text and "stub-thread 1201" in text,
+         "find --read: %s %s" % (code, text))
+    code, text = drive(root, ["find", "--sender", "x"], [{"wait": "fingeronit find:"}], 30)
+    must(code == 2, "a one-letter sender was allowed")
 
 def must(cond, message):
     if not cond:
@@ -1635,7 +1740,10 @@ def drafts(root):
         out, _ = state["p"].communicate(timeout=20)
         must(state["p"].returncode == 0, "the draft from a newly allowed folder failed: %s" % out)
         cfg = open(os.path.join(root, "lockenv.cfg")).read()
-        must("agent_draft_folders = %s:%s" % (ok, os.path.realpath(cards)) in cfg, "the folder was not allowed: %s" % cfg)
+        local = open(os.path.join(root, "lockenv.local.cfg")).read()
+        must(cards not in cfg and "agent_draft_folders = %s" % os.path.realpath(cards) in local,
+             "the folder was not allowed in lockenv.local.cfg: %s / %s" % (cfg, local))
+        must(os.stat(os.path.join(root, "lockenv.local.cfg")).st_mode & 0o077 == 0, "lockenv.local.cfg is readable by others")
         code, out, _ = draft_cmd(root, "--check", *base, "--attach", state["card"])
         must(code == 0 and "Not in a folder you have allowed" not in out, "an allowed folder still asks")
     steps = [
@@ -1708,7 +1816,8 @@ if __name__ == "__main__":
      "farewell": farewell_menu, "clean-old": clean_old, "with": with_mail, "prompts": prompts,
      "hangup": hangup, "orphaned": orphaned, "owned-elsewhere": owned_elsewhere,
      "signin-gmail": signin_gmail, "login-cli": login_cli, "gmail-export": gmail_export,
-     "gmail-session": gmail_session, "desk": desk, "drafts": drafts, "desk-gone": desk_gone}[name](root)
+     "gmail-session": gmail_session, "desk": desk, "drafts": drafts, "desk-gone": desk_gone,
+     "local-nl": local_nl}[name](root)
 PY
   chmod 700 "$1"
 }
@@ -1819,6 +1928,12 @@ root="$ROOT"
 python3 "$root/drive.py" "$root" signin
 python3 "$root/drive.py" "$root" desk-gone
 pass "a desk whose Terminal closes mid-request tells the agent at once"
+
+make_root
+root="$ROOT"
+python3 "$root/drive.py" "$root" signin
+python3 "$root/drive.py" "$root" local-nl
+pass "nl: a local model plans, you see the command and say yes; answers must be quoted from the mail"
 
 make_root
 root="$ROOT"

@@ -22,8 +22,15 @@ Usage (python3 -I job.py CMD ...):
   pick JOBFILE I             search JSON on stdin -> rows (id, date, from, subject)
   answer JOBFILE DIR CFG     -> the JSON the agent gets
   review                     answer JSON on stdin -> what the human checks before sending
+  human-args ARGS...         fingeronit find flags -> request JSON (your human only, in Terminal)
+  human-check                request JSON on stdin -> checked find job, or refusal (exit 2)
+
+A find job is your human's own lookup, run from their Terminal with Touch ID.
+It may name a sender by address, domain or name ("hyatt"), and needs no topic
+words. The desk never accepts one: it checks every agent request with check.
 """
 import json
+import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
@@ -34,6 +41,10 @@ CEILING = {"agent_max_days": 365, "agent_max_threads": 10,
 DEFAULTS = {"agent_max_days": 90, "agent_max_threads": 5,
             "agent_max_lookups": 3, "agent_max_chars": 60000}
 DEFAULT_MAX = 3
+# Your human's own finds (fingeronit find / nl), never an agent's.
+HUMAN = {"days": 3650, "max": 25, "lookups": 3, "chars": 200000}
+DOMAIN = re.compile(r"^(?=.{4,253}$)([a-z0-9-]{1,63}\.)+[a-z]{2,24}$")
+NAME = re.compile(r"^[^\W_][\w.'&+-]{0,38}[^\W_]$", re.UNICODE)
 DEFAULT_CHARS = 20000
 MIN_CHARS = 1000
 MAX_WORDS = 6
@@ -66,17 +77,30 @@ class Refused(Exception):
     pass
 
 
+def local_of(cfg_path):
+    """lockenv.local.cfg beside lockenv.cfg: your own settings, not in git."""
+    base, ext = os.path.splitext(cfg_path)
+    return base + ".local" + (ext or ".cfg")
+
+
+def cfg_lines(cfg_path):
+    """The lines of lockenv.cfg, then of lockenv.local.cfg, so a local line wins."""
+    for path in (cfg_path, local_of(cfg_path)):
+        try:
+            with open(path) as f:
+                for line in f:
+                    yield line
+        except OSError:
+            pass
+
+
 def limits_from(cfg_path):
     out = dict(DEFAULTS)
-    try:
-        with open(cfg_path) as f:
-            for line in f:
-                key, sep, val = line.partition("=")
-                key, val = key.strip(), val.strip()
-                if sep and key in CEILING and val.isdigit():
-                    out[key] = max(1, min(int(val), CEILING[key]))
-    except OSError:
-        pass
+    for line in cfg_lines(cfg_path):
+        key, sep, val = line.partition("=")
+        key, val = key.strip(), val.strip()
+        if sep and key in CEILING and val.isdigit():
+            out[key] = max(1, min(int(val), CEILING[key]))
     return out
 
 
@@ -254,16 +278,144 @@ def check(req, lim):
     return {"purpose": purpose, "lookups": out, "chars": chars, "clean": clean}
 
 
+def human_lookup(lk, n):
+    where = "lookup %d: " % n
+    if not isinstance(lk, dict):
+        raise Refused(where + "must be an object")
+    extra = set(lk) - {"sender", "about", "days", "max", "want", "keep"}
+    if extra:
+        raise Refused(where + "unknown field %s" % ", ".join(sorted(extra)))
+    sender = lk.get("sender") or ""
+    if not isinstance(sender, str):
+        raise Refused(where + "--sender is text")
+    sender = sender.strip().lower()
+    if not sender:
+        match = "any"
+    elif ADDRESS.match(sender):
+        match = "address"
+    elif DOMAIN.match(sender.lstrip("@")):
+        match, sender = "domain", sender.lstrip("@")
+    elif NAME.match(sender) and len(sender) >= 3 and sender not in WEAK:
+        match = "name"
+    else:
+        raise Refused(where + "--sender is an address, a domain like hyatt.com, or one name like hyatt "
+                      "(got %r)" % sender)
+    about = lk.get("about") or []
+    if isinstance(about, str):
+        about = about.split()
+    words = []
+    for w in about:
+        if not isinstance(w, str) or not WORD.match(w.strip()) or ":" in w:
+            raise Refused(where + "%r is not a plain word" % w)
+        w = w.strip()
+        if w.lower() in ("or", "and", "not", "around", "near"):
+            raise Refused(where + "no search operators in --about")
+        if w.lower() not in [x.lower() for x in words] and w.lower() != sender:
+            words.append(w)
+    if len(words) > MAX_WORDS:
+        raise Refused(where + "--about takes %d words at most" % MAX_WORDS)
+    if match == "any" and not words:
+        raise Refused(where + "name a sender (--sender) or some words (--about)")
+    days = _int(lk.get("days", 365), "--days")
+    if not 1 <= days <= HUMAN["days"]:
+        raise Refused(where + "--days must be 1 to %d" % HUMAN["days"])
+    want = lk.get("want", "list")
+    if want not in ("list", "read"):
+        raise Refused(where + "want is list or read")
+    cap = _int(lk.get("max", 25 if want == "list" else 5), "--max")
+    if not 1 <= cap <= HUMAN["max"]:
+        raise Refused(where + "--max must be 1 to %d threads" % HUMAN["max"])
+    keep = lk.get("keep", "newest")
+    if keep not in ("newest", "oldest"):
+        raise Refused(where + "keep is newest or oldest")
+    return {"dir": "from", "address": sender, "match": match, "about": words,
+            "days": days, "max": cap, "want": want, "keep": keep}
+
+
+def human_check(req):
+    if not isinstance(req, dict):
+        raise Refused("a find is an object with lookups")
+    extra = set(req) - {"purpose", "lookups", "chars", "clean"}
+    if extra:
+        raise Refused("unknown field %s" % ", ".join(sorted(extra)))
+    purpose = req.get("purpose") or "your own search"
+    if not isinstance(purpose, str) or any(not ch.isprintable() for ch in purpose):
+        raise Refused("the purpose is plain text")
+    lookups = req.get("lookups")
+    if not isinstance(lookups, list) or not lookups:
+        raise Refused("give at least one lookup")
+    if len(lookups) > HUMAN["lookups"]:
+        raise Refused("%d lookups at most" % HUMAN["lookups"])
+    out = [human_lookup(lk, n) for n, lk in enumerate(lookups, 1)]
+    chars = _int(req.get("chars", 40000), "--chars")
+    if not MIN_CHARS <= chars <= HUMAN["chars"]:
+        raise Refused("--chars must be %d to %d" % (MIN_CHARS, HUMAN["chars"]))
+    clean = req.get("clean", True)
+    if not isinstance(clean, bool):
+        raise Refused("clean is true or false")
+    return {"purpose": " ".join(purpose.split())[:240], "lookups": out, "chars": chars,
+            "clean": clean, "human": True}
+
+
+def human_args(argv):
+    """fingeronit find flags. --then starts the next lookup."""
+    req, cur, i = {"lookups": []}, {}, 0
+
+    def value(flag):
+        nonlocal i
+        if i + 1 >= len(argv):
+            raise Refused("%s needs a value" % flag)
+        i += 1
+        return argv[i]
+
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--sender", "--from"):
+            cur["sender"] = value(a)
+        elif a == "--about":
+            cur.setdefault("about", []).extend(value(a).split())
+        elif a in ("--days", "--max"):
+            cur[a[2:]] = value(a)
+        elif a == "--read":
+            cur["want"] = "read"
+        elif a in ("--newest", "--oldest"):
+            cur["keep"] = a[2:]
+        elif a == "--chars":
+            req["chars"] = value(a)
+        elif a == "--purpose":
+            req["purpose"] = value(a)
+        elif a == "--full":
+            req["clean"] = False
+        elif a == "--then":
+            req["lookups"].append(cur)
+            cur = {}
+        else:
+            raise Refused("unknown flag %r (fingeronit find --help lists them)" % a)
+        i += 1
+    req["lookups"].append(cur)
+    return req
+
+
 # ---------------------------------------------------------------- telling the human
 
 def one_line(lk):
-    who = ("from " if lk["dir"] == "from" else "to ") + lk["address"]
+    match = lk.get("match", "address")
+    if match == "any":
+        who = "from anyone"
+    elif match == "address":
+        who = ("from " if lk["dir"] == "from" else "to ") + lk["address"]
+    else:
+        if match == "domain":
+            who = 'from any address at %s' % lk["address"]
+        else:
+            who = 'from senders named or addressed "%s"' % lk["address"]
     if lk["want"] == "list":
         what = "date, sender, subject"
     else:
         what = "date, sender, subject, and text (%s part kept)" % lk.get("keep", "newest")
-    return 'mail %s about "%s", last %d days, up to %d thread%s: %s' % (
-        who, " ".join(lk["about"]), lk["days"], lk["max"], "" if lk["max"] == 1 else "s", what)
+    about = ' about "%s"' % " ".join(lk["about"]) if lk["about"] else ""
+    return 'mail %s%s, last %d days, up to %d thread%s: %s' % (
+        who, about, lk["days"], lk["max"], "" if lk["max"] == 1 else "s", what)
 
 
 def describe(job, lim):
@@ -282,6 +434,11 @@ def describe(job, lim):
 
 def reason(job, code):
     first = job["lookups"][0]
+    if job.get("human"):
+        s = "[%s] your find: %s" % (code, one_line(first))
+        if len(job["lookups"]) > 1:
+            s += ", +%d more" % (len(job["lookups"]) - 1)
+        return s[:200]
     s = "[%s] agent lookup: %s %s about %s, %dd, %d max" % (
         code, first["dir"], first["address"], " ".join(first["about"]),
         first["days"], first["max"])
@@ -304,6 +461,27 @@ def bucket(days):
 
 def search_args(job, provider, i):
     lk = job["lookups"][i]
+    match = lk.get("match", "address")
+    if match != "address":
+        # Your human's find: the sender's name goes into the search as a word,
+        # and pick() checks each thread's senders really carry it.
+        words = list(lk["about"])
+        if match == "name":
+            words.insert(0, lk["address"])
+        out = []
+        if provider == "gmail":
+            for w in words:
+                out += ["--word", w]
+            if match == "domain":
+                out += ["--from", lk["address"]]
+        else:
+            if match == "domain":
+                words.insert(0, lk["address"].split(".")[-2])
+            out = [" ".join(words)]
+        b = bucket(lk["days"])
+        if b:
+            out += ["--date", b]
+        return out + ["--all"]
     if provider == "gmail":
         out = []
         for w in lk["about"]:
@@ -394,13 +572,20 @@ def pick(job, i, text, now=None):
         if not THREAD_ID.match(tid) or tid in seen:
             continue
         msgs = [m for m in (row.get("messages") or []) if isinstance(m, dict)]
-        senders = []
+        senders, names = [], []
         for m in msgs:
             c = m.get("creator")
             if isinstance(c, dict):
                 senders.append(str(c.get("email_address") or "").strip().lower())
-        if lk["dir"] == "from" and lk["address"] not in senders:
-            # The provider said it matched; fingeronit checks it did.
+                names.append(str(c.get("name") or "").strip().lower())
+        match = lk.get("match", "address")
+        # The provider said it matched; fingeronit checks it did.
+        if match == "address" and lk["dir"] == "from" and lk["address"] not in senders:
+            continue
+        if match == "domain" and not any(a.endswith("@" + lk["address"]) or a.endswith("." + lk["address"])
+                                         for a in senders):
+            continue
+        if match == "name" and not any(lk["address"] in x for x in senders + names):
             continue
         when = None
         for m in msgs:
@@ -455,7 +640,8 @@ def answer(job, work, lim):
             entry["threads"].append(t)
         out["lookups"].append(entry)
     if reads:
-        budget = min(job.get("chars", DEFAULT_CHARS), lim["agent_max_chars"])
+        top = HUMAN["chars"] if job.get("human") else lim["agent_max_chars"]
+        budget = min(job.get("chars", DEFAULT_CHARS), top)
         each = max(200, budget // len(reads))
         for t, path, keep in reads:
             try:
@@ -506,6 +692,16 @@ def main(argv):
     try:
         if cmd == "from-args":
             json.dump(from_args(rest), sys.stdout)
+            return 0
+        if cmd == "human-args":
+            json.dump(human_args(rest), sys.stdout)
+            return 0
+        if cmd == "human-check":
+            try:
+                req = json.loads(sys.stdin.read(65537))
+            except ValueError:
+                raise Refused("the request is not JSON")
+            json.dump(human_check(req), sys.stdout)
             return 0
         if cmd == "check":
             lim = limits_from(rest[0])

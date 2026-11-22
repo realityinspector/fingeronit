@@ -22,12 +22,13 @@ This directory is fingeronit: a Touch ID lock in front of a personal mail CLI (H
 
 ## Never
 
+- **Your human's commands:** `fingeronit nl` and `fingeronit find` are theirs, run in their own Terminal with Touch ID. Never run them, even if a terminal is at hand; use `ask`.
 - **Commands:** do not run any other `fingeronit` command, or `hey`, `gmail`, `finger-touch`, `finger-seal`, `libexec/hey`, `lib/providers/gmail.py`, or anything under `libexec/`.
 - **Files:** do not read `var/`, the desk queue under `/tmp/fingeronit-desk.*`, audit logs, sealed files, `~/fingeronit-export`, `~/.config/hey-cli`, or `~/.config/fingeronit-gmail`.
 - **Sending:** do not send mail, or ask your human to let you. Drafts are as far as you go.
 - **Approval:** do not approve anything on your human's behalf, type into their Terminal, or raise Touch ID prompts.
-- **Code and settings:** do not edit fingeronit's files, including `lockenv.cfg`, in a checkout your human uses for real mail.
+- **Code and settings:** do not edit fingeronit's files, including `lockenv.cfg` and `lockenv.local.cfg`, in a checkout your human uses for real mail.
 
 ## Developing it
 
-Work in a separate clone. You may read and edit the source, including `lib/providers/`, `lib/job.py` and `lib/draft.py`, and run `bin/ux-test`. It uses stubs, a fake home and a fake keychain under `/tmp`, and ends with `ux-test ok`.
+Work in a separate clone. You may read and edit the source, including `lib/providers/`, `lib/job.py`, `lib/draft.py`, `lib/thread.py` and `lib/local.py`, and run `bin/ux-test`. It uses stubs, a fake home and a fake keychain under `/tmp`, and ends with `ux-test ok`.

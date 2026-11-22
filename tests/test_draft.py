@@ -98,7 +98,12 @@ class DraftTests(unittest.TestCase):
         draft.allow(cfg, [cards])
         draft.allow(cfg, [cards])
         self.assertEqual(draft.limits_from(cfg)["folders"], [self.ok, cards])
-        self.assertIn("agent_max_days = 90", open(cfg).read())
+        with open(cfg) as f:
+            self.assertNotIn(cards, f.read())  # lockenv.cfg is in git: your folders stay out of it
+        local = os.path.join(self.dir, "lockenv.local.cfg")
+        with open(local) as f:
+            self.assertEqual(f.read().count(cards), 1)
+        self.assertEqual(os.stat(local).st_mode & 0o777, 0o600)
         for bad in (self.dir, "/", "/etc"):
             with self.assertRaises(Refused):
                 draft.allow(cfg, [bad])

@@ -31,7 +31,7 @@ TOUCH="$BIN/finger-touch"
 LIVE="$ROOT/var/live"
 INSTANCES="$ROOT/var/instances"
 DEFAULT_NAME="temp"
-FINGERONIT_VERSION="0.4.0"
+FINGERONIT_VERSION="0.5.0"
 SELF_MTIME="$(stat -f %m "$BIN/fingeronit" 2>/dev/null || printf 0)"
 EXAMPLE_SENDER="news@example.com"
 EXPORT_AUTO=0
@@ -60,6 +60,7 @@ SECURITY="/usr/bin/security"
 JOB_PY="$ROOT/lib/job.py"
 DRAFT_PY="$ROOT/lib/draft.py"
 THREAD_PY="$ROOT/lib/thread.py"
+LOCAL_PY="$ROOT/lib/local.py"
 DESK_DIR="/private/tmp/fingeronit-desk.$(id -u)"
 TOUCH_CODE=""
 # The test harness copies fingeronit to /tmp/fingeronit-ux.* and may swap in stubs.
@@ -468,7 +469,7 @@ WATCHDOG_PID=""
 
 idle_seconds() {
   local m s
-  m="$(awk -F' *= *' '$1 == "idle_minutes" {print $2}' "$ROOT/lockenv.cfg" 2>/dev/null || true)"
+  m="$(awk -F' *= *' '$1 == "idle_minutes" {print $2}' "$ROOT/lockenv.cfg" "$ROOT/lockenv.local.cfg" 2>/dev/null | tail -n 1 || true)"
   [[ "$m" =~ ^[0-9]+$ ]] || m=20
   s=$((10#$m * 60))
   if [[ "${FINGERONIT_IDLE_SECONDS:-}" =~ ^[0-9]+$ && "$FINGERONIT_IDLE_SECONDS" -gt 0 ]]; then
@@ -640,6 +641,7 @@ cleanup() {
   picker_restore
   close_door || status=1
   desk_close || true
+  [[ -z "${NL_DIR:-}" ]] || shred_path "$NL_DIR"
   exports_farewell || true
   exit "$status"
 }
@@ -926,6 +928,12 @@ password), and nowhere else. Each instance is one provider.
   fingeronit desk [name]               let agents ask: each request shows its purpose
                                    and lookups, you approve with Touch ID, the door
                                    shuts, you see the results, then decide to send
+  fingeronit find --sender WHO [--about WORDS] [--read]
+                                   your own search, with Touch ID (find --help)
+  fingeronit nl "find my Hyatt rewards number"
+                                   plain language, turned into a find or a
+                                   setting by a local model (Ollama). You see
+                                   the command and say yes first.
   fingeronit ask --help                for agents: how to ask for one narrow lookup
   fingeronit draft --help              for agents: how to leave a draft (it never sends)
   fingeronit seal-live                 put a crashed session back in the seal
@@ -3157,6 +3165,7 @@ cmd_export_flags() {
 
 job_py() { "$PYTHON3" -I "$JOB_PY" "$@"; }
 thread_py() { "$PYTHON3" -I "$THREAD_PY" "$@"; }
+local_py() { "$PYTHON3" -I "$LOCAL_PY" "$@"; }
 
 # Read one thread as JSON (From, To, Cc, Bcc per message) and write it as text.
 # $1 output file, $2 thread id, $3 1 for clean text. Uses desk_try when $4 is "try".
@@ -3840,7 +3849,7 @@ desk_take_draft() {
     while IFS= read -r edit; do [[ -n "$edit" ]] && folders+=("$edit"); done <<< "$outside"
     if draft_py allow "$ROOT/lockenv.cfg" "${folders[@]}" > /dev/null; then
       audit "$DESK_NAME" desk draft-folders-allowed "request=$id" "folders=${#folders[@]}"
-      printf 'Agents may attach from these folders from now on (agent_draft_folders in lockenv.cfg):\n'
+      printf 'Agents may attach from these folders from now on (agent_draft_folders in lockenv.local.cfg):\n'
       printf '  %s\n' "${folders[@]}"
     else
       printf 'Those folders could not be allowed for good; this draft was still saved.\n'
@@ -3848,6 +3857,218 @@ desk_take_draft() {
   fi
   DESK_DRAFT_OUT=""
   desk_waiting
+}
+
+# ---------------------------------------------------------------- your own finds, and plain language
+
+json_get() { "$PYTHON3" -I -c 'import json,sys
+v = json.load(sys.stdin)
+for k in sys.argv[1].split("."):
+    v = v.get(k, "") if isinstance(v, dict) else ""
+print(json.dumps(v) if isinstance(v, (dict, list)) else v)' "$1"; }
+
+cmd_find_help() {
+  cat << 'EOF'
+fingeronit find: your own search, from your Terminal, with Touch ID. Agents use ask.
+
+  fingeronit find [--sender WHO] [--about "WORDS"] [--days N] [--max N] [--read]
+                  [--then ...next lookup...] [--chars N] [--full] [--instance NAME]
+
+--sender  who sent it: a full address, a domain (hyatt.com), or one name (hyatt).
+          A name matches senders whose name or address contains it.
+--about   up to 6 words the mail contains (all must appear). Optional with --sender.
+--days    how far back, up to 3650 (default 365).
+--max     threads per lookup, up to 25 (default 25, or 5 with --read).
+--read    show the text too. Text is clean by default (quoted history that
+          repeats the thread and HTML left out); --full keeps everything.
+--then    another lookup in the same Touch ID (3 at most).
+
+In plain language instead: fingeronit nl "find the emails from Hyatt"
+EOF
+}
+
+# Run one checked find job with Touch ID. The answer is left in DESK_ANSWER.
+find_run() {
+  local name="$1" job="$2" st=0
+  printf '%s' "$job" | job_py describe "$ROOT/lockenv.cfg" | grep -v 'Attachments never go to agents' || true
+  desk_run "$name" "$job" || st=$?
+  if [[ "$st" -ne 0 ]]; then
+    printf 'Nothing found yet: %s.\n' "$(desk_failed_text "$st")" >&2
+    audit "$name" find-failed "$(desk_failed_text "$st")"
+    return "$st"
+  fi
+  audit "$name" find "$(printf '%s' "$job" | job_py reason -)"
+}
+
+# A private folder for one find's answer, shredded on the way out.
+NL_DIR=""
+nl_dir() {
+  NL_DIR="$(mktemp -d "$ROOT/var/nl.XXXXXX")"
+  chmod 700 "$NL_DIR"
+}
+nl_done() {
+  [[ -z "$NL_DIR" ]] || shred_path "$NL_DIR"
+  NL_DIR=""
+  DESK_ANSWER=""
+}
+
+find_ready() {
+  local name="$1"
+  need_name "$name"
+  provider_load "$name"
+  need_tools
+  [[ -f "$JOB_PY" && -f "$THREAD_PY" && -f "$LOCAL_PY" ]] || die "lib/job.py, lib/thread.py or lib/local.py is missing"
+  [[ -f "$(instance_dir "$name")/sealed.box" ]] || die "instance $name has no seal. Sign in first: fingeronit login"
+}
+
+cmd_find() {
+  local name="$DEFAULT_NAME" req job st=0
+  local -a rest=()
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      -h|--help) cmd_find_help; return 0 ;;
+      --instance) [[ "$#" -ge 2 ]] || die "--instance needs a name"; name="$2"; shift 2 ;;
+      *) rest+=("$1"); shift ;;
+    esac
+  done
+  require_tty
+  find_ready "$name"
+  set +e
+  req="$(job_py human-args ${rest[@]+"${rest[@]}"})" && job="$(printf '%s' "$req" | job_py human-check)"
+  st=$?
+  set -e
+  if [[ "$st" -ne 0 ]]; then
+    printf 'fingeronit find: %s\n' "$(printf '%s' "${job:-$req}" | json_get refused)" >&2
+    return 2
+  fi
+  find_run "$name" "$job" || return $?
+  nl_dir
+  printf '%s' "$DESK_ANSWER" > "$NL_DIR/answer.json"
+  printf '\n'
+  set +e
+  local_py show "$NL_DIR/answer.json"
+  st=$?
+  set -e
+  nl_done
+  [[ "$st" -eq 0 ]] || return 6
+}
+
+nl_examples() {
+  cat << 'EOF'
+fingeronit nl understands requests like:
+  fingeronit nl "find all the emails from Hyatt"
+  fingeronit nl "what's my Hyatt Global Rewards number"
+  fingeronit nl "when does my Delta flight to Denver leave"
+  fingeronit nl "show invoices from billing@acme.com this month"
+  fingeronit nl "let agents look back 180 days"
+  fingeronit nl "let agents attach files from ~/work/deliverables"
+  fingeronit nl "is fingeronit working?"
+It only reads mail and changes fingeronit's own settings. It never sends,
+replies, deletes or moves mail. Each step is shown and needs your yes, and a
+search needs Touch ID.
+EOF
+}
+
+cmd_nl() {
+  local name="$DEFAULT_NAME" sentence="" plan st=0 intent yn question model
+  if [[ "${1:-}" == "--instance" ]]; then
+    [[ "$#" -ge 2 ]] || die "--instance needs a name"
+    name="$2"
+    shift 2
+  fi
+  case "${1:-}" in -h|--help|help) nl_examples; return 0 ;; esac
+  require_tty
+  [[ -f "$LOCAL_PY" ]] || die "lib/local.py is missing"
+  sentence="$*"
+  if [[ -z "${sentence// /}" ]]; then
+    ask sentence "What do you want to find or change? " || return 0
+    [[ -n "${sentence// /}" ]] || { nl_examples; return 0; }
+  fi
+  model="$(local_setting local_model gemma4:12b-it-qat)"
+  printf 'Working it out with the local model (%s, on this Mac)...\n' "$model"
+  set +e
+  plan="$(local_py plan "$ROOT/lockenv.cfg" "$sentence")"
+  st=$?
+  set -e
+  case "$st" in
+    0) ;;
+    3) printf 'Nothing ran. Once the local model is ready, try again; or use the commands directly (fingeronit help).\n' >&2; return 3 ;;
+    *) printf '\n' >&2; nl_examples >&2; return "$st" ;;
+  esac
+  intent="$(printf '%s' "$plan" | json_get intent)"
+  if [[ "$intent" == help ]]; then
+    printf 'That is not something fingeronit can do.\n\n'
+    nl_examples
+    return 4
+  fi
+  printf '\n%s\n' "$(printf '%s' "$plan" | json_get summary)"
+  printf '\033[2mSame as: %s\033[0m\n\n' "$(printf '%s' "$plan" | json_get command)"
+  if [[ "$intent" == config ]]; then
+    printf '%s' "$plan" | local_py setting-show "$ROOT/lockenv.cfg"
+  fi
+  if [[ "$intent" == desk ]]; then
+    printf 'Run it in a Terminal window you keep open: %s/fingeronit-desk.sh\n' "$ROOT"
+    return 0
+  fi
+  yn=""
+  ask yn "Do it? [y/N] " || yn=""
+  if [[ "$yn" != y && "$yn" != Y && "$yn" != yes ]]; then
+    printf 'Nothing ran.\n'
+    return 0
+  fi
+  case "$intent" in
+    status) cmd_status "$name"; return ;;
+    doctor) cmd_doctor "$name"; return ;;
+    config)
+      set +e
+      printf '%s' "$plan" | local_py setting-apply "$ROOT/lockenv.cfg"
+      st=$?
+      set -e
+      [[ "$st" -eq 0 ]] || return "$st"
+      audit "$name" nl-setting "$(printf '%s' "$plan" | json_get setting)=$(printf '%s' "$plan" | json_get value)"
+      printf 'Saved in lockenv.local.cfg (your own settings, not in git). A desk that is open picks it up with its next request.\n'
+      return 0
+      ;;
+  esac
+  find_ready "$name"
+  local job
+  set +e
+  job="$(printf '%s' "$plan" | json_get find | job_py human-check)"
+  st=$?
+  set -e
+  [[ "$st" -eq 0 ]] || { printf 'fingeronit nl: %s\n' "$(printf '%s' "$job" | json_get refused)" >&2; return 2; }
+  find_run "$name" "$job" || return $?
+  nl_dir
+  printf '%s' "$DESK_ANSWER" > "$NL_DIR/answer.json"
+  DESK_ANSWER=""
+  question="$(printf '%s' "$plan" | json_get question)"
+  printf '\n'
+  set +e
+  local_py list "$NL_DIR/answer.json"
+  st=$?
+  if [[ "$st" -eq 0 && -n "$question" ]]; then
+    printf '\nLooking for the answer with the local model. This can take a minute.\n'
+    printf '%s' "$question" | local_py extract "$ROOT/lockenv.cfg" "$NL_DIR/answer.json"
+    st=$?
+    if [[ "$st" -eq 3 ]]; then
+      printf 'The threads were found, but the local model is not answering. Read them yourself:\n  %s\n' \
+        "$(printf '%s' "$plan" | json_get command)"
+    elif [[ "$st" -eq 6 ]]; then
+      printf 'Try a longer window ("in the last 5 years"), the sender'"'"'s exact address, or read them yourself:\n  %s\n' \
+        "$(printf '%s' "$plan" | json_get command)"
+    fi
+  elif [[ "$st" -eq 6 ]]; then
+    printf 'Try a longer window, another spelling of the sender, or their exact address.\n'
+  fi
+  set -e
+  nl_done
+  return "$st"
+}
+
+local_setting() {
+  local key="$1" def="$2" v
+  v="$(cat "$ROOT/lockenv.cfg" "$ROOT/lockenv.local.cfg" 2> /dev/null | sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" | tail -n 1)"
+  printf '%s' "${v:-$def}"
 }
 
 cmd_desk() {
@@ -3966,6 +4187,8 @@ main() {
     login) cmd_login "$@" ;;
     ask) cmd_ask "$@" ;;
     draft) cmd_draft "$@" ;;
+    find) cmd_find "$@" ;;
+    nl) cmd_nl "$@" ;;
     desk) cmd_desk "${1:-$DEFAULT_NAME}" ;;
     session) cmd_session "${1:-$DEFAULT_NAME}" ;;
     seal-live) cmd_seal_live ;;
