@@ -123,7 +123,7 @@ case " $* " in
   *" --help "*)
     case "${1:-} ${2:-}" in
       "search "*) printf 'Flags:\n  --from string\n  --to string\n  --date string\n  --all\nGlobal Flags:\n  --json\n' ;;
-      "thread read") printf 'Flags:\n  --markdown\n' ;;
+      "thread read") printf 'Flags:\n  --markdown\nGlobal Flags:\n  --json\n' ;;
       "attachment list") printf 'Flags:\n  --allow-partial\nGlobal Flags:\n  --json\n' ;;
       "attachment save") printf 'Flags:\n  -o, --output string\n  --force\n' ;;
       *) printf 'usage\n' ;;
@@ -239,7 +239,26 @@ PY3
   exit 0
 fi
 if [[ "${1:-}" == "thread" && "${2:-}" == "read" ]]; then
-  printf 'stub-thread %s\n' "${3:-}"
+  case " $* " in
+    *" --json "*)
+      python3 -c '
+import json, sys
+t = sys.argv[1]
+print(json.dumps({"ok": True, "data": [
+  {"id": 1, "kind": "message", "created_at": "2026-04-12T09:30",
+   "creator": {"name": "Pat", "email_address": "pat@example.com"},
+   "recipients": {"to": [{"name": "Sam", "email_address": "sam@example.com"}],
+                  "cc": [{"name": "Lee", "email_address": "lee@example.com"}], "bcc": []},
+   "body": "stub-thread %s\n\nThe plan is attached and the meeting is on Monday at ten.\nBring the signed copy of the lease." % t},
+  {"id": 2, "kind": "message", "created_at": "2026-04-13T09:30",
+   "creator": {"name": "Sam", "email_address": "sam@example.com"},
+   "recipients": {"to": [{"name": "Pat", "email_address": "pat@example.com"}], "cc": [],
+                  "bcc": [{"name": "", "email_address": "boss@example.com"}]},
+   "body": "<p>Thanks, see you then.</p><img src=\"https://t.example/px.gif\">\n\nOn Sun, Apr 12, 2026 at 9:30 AM Pat <pat@example.com> wrote:\n> The plan is attached and the meeting is on Monday at ten.\n> Bring the signed copy of the lease."}]}))
+' "${3:-}"
+      ;;
+    *) printf 'stub-thread %s\n' "${3:-}" ;;
+  esac
   exit 0
 fi
 if [[ "${1:-}" == "attachment" && "${2:-}" == "list" ]]; then
@@ -318,7 +337,7 @@ if "--help" in args:
     if args[0] == "search":
         print("Flags:\n  --from string\n  --to string\n  --date string\n  --all\n  --json")
     elif args[:2] == ["thread", "read"]:
-        print("Flags:\n  --markdown")
+        print("Flags:\n  --markdown\n  --json")
     elif args[:2] == ["attachment", "list"]:
         print("Flags:\n  --json")
     elif args[:2] == ["attachment", "save"]:
@@ -351,7 +370,13 @@ if args[0] == "search":
     out({"ok": True, "data": data})
     sys.exit(0)
 if args[:2] == ["thread", "read"]:
-    print("stub-gmail-thread " + args[2])
+    if "--json" in args:
+        out({"ok": True, "data": [{"id": "m1", "kind": "message", "created_at": "Mon, 13 Apr 2026",
+             "creator": {"name": "News", "email_address": "news@example.com"},
+             "recipients": {"to": [{"name": "", "email_address": "me@example.com"}], "cc": [], "bcc": []},
+             "subject": "s", "body": "stub-gmail-thread " + args[2], "attachments": []}]})
+    else:
+        print("stub-gmail-thread " + args[2])
     sys.exit(0)
 if args[:2] == ["attachment", "list"]:
     out({"ok": True, "data": [{"id": args[2] + ".att1", "filename": "note.txt"}]})
@@ -398,6 +423,7 @@ make_root() {
   cp "$KEEPER_SRC" "$ROOT/lib/keeper"
   cp "$HERE/../lib/job.py" "$ROOT/lib/job.py"
   cp "$HERE/../lib/draft.py" "$ROOT/lib/draft.py"
+  cp "$HERE/../lib/thread.py" "$ROOT/lib/thread.py"
   chmod 700 "$ROOT/lib/keeper"
   chmod 700 "$ROOT/bin/fingeronit"
   ln -s bin/fingeronit "$ROOT/fingeronit"
@@ -1421,12 +1447,13 @@ def desk(root):
     def waiting(root, slice_):
         must("only you can approve" in slice_ or "Waiting for agent requests" in slice_, "desk banner missing")
         must(not live_lock(root), "the desk opened the door before a request")
-        state["p"] = ask_cmd(root, *(GOOD + ["--max", "2", "--read"]), wait=False)
+        state["p"] = ask_cmd(root, *(GOOD + ["--max", "2", "--read", "--clean"]), wait=False)
     def shown(root, slice_):
         must("An agent asks:" in slice_, "the request was not shown")
         must("Find the alpha note News sent me" in slice_, "the purpose was not shown")
         must('mail from news@example.com about "alpha", last 30 days, up to 2 threads' in slice_,
              "the lookup was not shown: " + slice_)
+        must("Clean: quoted history" in slice_, "the human was not told the text is cleaned")
         must(not live_lock(root), "the door opened before approval")
         # The first Touch ID is cancelled and the first search fails: both get retried.
         for once in ("cancel-touch-once", "fail-search-once"):
@@ -1452,7 +1479,13 @@ def desk(root):
         ans = json.loads(text)
         threads = ans["lookups"][0]["threads"]
         must([t["id"] for t in threads] == ["111"], "wrong threads went out: %s" % threads)
-        must("stub-thread 111" in threads[0]["text"], "the text did not go out")
+        tx = threads[0]["text"]
+        must("stub-thread 111" in tx, "the text did not go out")
+        for want in ("To: Sam <sam@example.com>", "Cc: Lee <lee@example.com>", "Bcc: boss@example.com",
+                     "Thanks, see you then.", "[quoted earlier message removed]"):
+            must(want in tx, "clean text lacks %r: %s" % (want, tx))
+        must(tx.count("Bring the signed copy") == 1 and "<p>" not in tx and "px.gif" not in tx,
+             "clean text still repeats the thread or keeps markup: %s" % tx)
         must("SECRET-BODY" not in text, "search snippets went out")
         must(not os.listdir(os.path.join(ddir, "out")), "the answer was left behind")
         log = open(os.path.join(root, "var/instances/temp/audit.log")).read()

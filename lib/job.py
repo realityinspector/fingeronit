@@ -16,6 +16,7 @@ Usage (python3 -I job.py CMD ...):
   describe CFG               checked JSON on stdin -> what the human reads
   reason CODE                checked JSON on stdin -> the Touch ID line
   count                      checked JSON on stdin -> number of lookups
+  clean                      checked JSON on stdin -> 1 for clean text, else 0
   want I                     checked JSON on stdin -> list or read, for lookup I
   args PROVIDER I            checked JSON on stdin -> search arguments, one per line
   pick JOBFILE I             search JSON on stdin -> rows (id, date, from, subject)
@@ -104,6 +105,8 @@ def from_args(argv):
             if "chars" in req:
                 raise Refused("give --chars once: it is for the whole request")
             req["chars"] = value(a)
+        elif a == "--clean":
+            req["clean"] = True
         elif a in ("--newest", "--oldest"):
             cur["keep"] = a[2:]
         elif a in ("--from", "--to"):
@@ -225,7 +228,7 @@ def check_lookup(lk, n, lim):
 def check(req, lim):
     if not isinstance(req, dict):
         raise Refused("a request is an object with purpose and lookups")
-    extra = set(req) - {"purpose", "lookups", "chars"}
+    extra = set(req) - {"purpose", "lookups", "chars", "clean"}
     if extra:
         raise Refused("unknown field %s" % ", ".join(sorted(extra)))
     purpose = check_purpose(req.get("purpose"))
@@ -243,7 +246,10 @@ def check(req, lim):
     if not MIN_CHARS <= chars <= top:
         raise Refused("--chars must be %d to %d (characters of text for the whole request)"
                       % (MIN_CHARS, top))
-    return {"purpose": purpose, "lookups": out, "chars": chars}
+    clean = req.get("clean", False)
+    if not isinstance(clean, bool):
+        raise Refused("clean is true or false")
+    return {"purpose": purpose, "lookups": out, "chars": chars, "clean": clean}
 
 
 # ---------------------------------------------------------------- telling the human
@@ -265,6 +271,8 @@ def describe(job, lim):
     if any(lk["want"] == "read" for lk in job["lookups"]):
         lines.append("  Text: up to %d characters in all. A thread found twice is sent once."
                      " Attachments never go to agents." % job.get("chars", DEFAULT_CHARS))
+        if job.get("clean"):
+            lines.append("  Clean: quoted history that repeats the thread, and HTML, are left out.")
     return "\n".join(lines)
 
 
@@ -507,12 +515,14 @@ def main(argv):
             json.dump(check(req, lim), sys.stdout)
             return 0
         job = None
-        if cmd in ("describe", "reason", "count", "args", "want"):
+        if cmd in ("describe", "reason", "count", "args", "want", "clean"):
             job = json.load(sys.stdin)
         if cmd == "describe":
             print(describe(job, limits_from(rest[0])))
         elif cmd == "reason":
             print(reason(job, rest[0]))
+        elif cmd == "clean":
+            print(1 if job.get("clean") else 0)
         elif cmd == "count":
             print(len(job["lookups"]))
         elif cmd == "want":

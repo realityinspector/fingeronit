@@ -31,7 +31,7 @@ TOUCH="$BIN/finger-touch"
 LIVE="$ROOT/var/live"
 INSTANCES="$ROOT/var/instances"
 DEFAULT_NAME="temp"
-FINGERONIT_VERSION="0.3.0"
+FINGERONIT_VERSION="0.4.0"
 SELF_MTIME="$(stat -f %m "$BIN/fingeronit" 2>/dev/null || printf 0)"
 EXAMPLE_SENDER="news@example.com"
 EXPORT_AUTO=0
@@ -42,6 +42,7 @@ EXPORT_DAYS=""
 EXPORT_KIND=""
 EXPORT_DEST=""
 EXPORT_OPEN=0
+EXPORT_CLEAN=0
 CLEAN_LIVE=0
 IN_MENU=0
 PICKER_STTY=""
@@ -58,6 +59,7 @@ ASK_CANCEL=0
 SECURITY="/usr/bin/security"
 JOB_PY="$ROOT/lib/job.py"
 DRAFT_PY="$ROOT/lib/draft.py"
+THREAD_PY="$ROOT/lib/thread.py"
 DESK_DIR="/private/tmp/fingeronit-desk.$(id -u)"
 TOUCH_CODE=""
 # The test harness copies fingeronit to /tmp/fingeronit-ux.* and may swap in stubs.
@@ -915,7 +917,7 @@ password), and nowhere else. Each instance is one provider.
   fingeronit doctor [name]             check each provider's command, its flags, and tools.
                                    Never unlocks. Run it after HEY or gmail.py changes.
   fingeronit export [name]             the export questions, without the menu
-  fingeronit export --from A [--from B] [--days N | --all-time] [--md|--pdf|--both]
+  fingeronit export --from A [--from B] [--days N | --all-time] [--md|--pdf|--both] [--clean]
   fingeronit export --with A    everything to and from A, with your drafts to A
                 [--to DIR] [--open]
                                    every thread from A or B, straight through
@@ -1020,7 +1022,7 @@ doctor_provider() {
       ver="$(run_offline version 2>/dev/null | head -n 1 || true)"
       [[ -n "$ver" ]] && doctor_line ok "hey says: $ver"
       doctor_flags "search" "--from --to --date --all" "--json" search --help
-      doctor_flags "thread read" "--markdown" "" thread read --help
+      doctor_flags "thread read" "" "--json" thread read --help
       doctor_flags "attachment list" "" "--json" attachment list --help
       doctor_flags "attachment save" "--output" "" attachment save --help
     elif [[ "$mine" == hey ]]; then
@@ -1034,7 +1036,7 @@ doctor_provider() {
       ver="$(run_offline version 2>/dev/null | head -n 1 || true)"
       [[ -n "$ver" ]] && doctor_line ok "gmail says: $ver"
       doctor_flags "search" "--from --to --date --all --json" "" search --help
-      doctor_flags "thread read" "--markdown" "" thread read --help
+      doctor_flags "thread read" "" "--json" thread read --help
       doctor_flags "attachment save" "--output" "" attachment save --help
     elif [[ "$mine" == gmail ]]; then
       doctor_line bad "lib/providers/gmail.py is missing. This instance cannot be unlocked."
@@ -2016,7 +2018,7 @@ export_one_thread() {
   local part adir aid names status f base
   part="$LIVE/tmp/part.md"
   set +e
-  run_hey mail thread read "$id" --markdown > "$part"
+  read_thread_text "$part" "$id" "$EXPORT_CLEAN"
   status=$?
   set -e
   {
@@ -3086,7 +3088,7 @@ cmd_menu() {
   done
 }
 
-# fingeronit export [--from ADDR | --with ADDR]... [--days N | --all-time] [--md|--pdf|--both]
+# fingeronit export [--from ADDR | --with ADDR]... [--days N | --all-time] [--md|--pdf|--both] [--clean]
 # --with gathers everything to and from the address, drafts included.
 #               [--to DIR] [--open] [--instance NAME] [--autopilot-test]
 # Any --from makes it run straight through: every thread, no picker.
@@ -3098,6 +3100,7 @@ export_reset() {
   EXPORT_KIND=""
   EXPORT_DEST=""
   EXPORT_OPEN=0
+  EXPORT_CLEAN=0
 }
 
 cmd_export_flags() {
@@ -3116,6 +3119,7 @@ cmd_export_flags() {
       --md) EXPORT_KIND=md ;;
       --pdf) EXPORT_KIND=pdf ;;
       --both) EXPORT_KIND=both ;;
+      --clean) EXPORT_CLEAN=1 ;;
       --to) [[ "$#" -ge 2 ]] || { fail "--to needs a folder" || return; return; }; EXPORT_DEST="$2"; shift ;;
       --open) EXPORT_OPEN=1 ;;
       --instance) [[ "$#" -ge 2 ]] || { fail "--instance needs a name" || return; return; }; name="$2"; shift ;;
@@ -3151,6 +3155,29 @@ cmd_export_flags() {
 # and sends it only when you say so. One approval answers one request.
 
 job_py() { "$PYTHON3" -I "$JOB_PY" "$@"; }
+thread_py() { "$PYTHON3" -I "$THREAD_PY" "$@"; }
+
+# Read one thread as JSON (From, To, Cc, Bcc per message) and write it as text.
+# $1 output file, $2 thread id, $3 1 for clean text. Uses desk_try when $4 is "try".
+read_thread_text() {
+  local out="$1" tid="$2" clean="$3" how="${4:-}" raw="$1.json" st=0
+  local -a flags=()
+  [[ "$clean" == 1 ]] && flags=(--clean)
+  set +e
+  if [[ "$how" == try ]]; then
+    desk_try "$raw" mail thread read "$tid" --json
+  else
+    run_hey mail thread read "$tid" --json > "$raw" 2> /dev/null
+  fi
+  st=$?
+  if [[ "$st" -eq 0 ]]; then
+    thread_py render "$raw" ${flags[@]+"${flags[@]}"} > "$out"
+    st=$?
+  fi
+  set -e
+  shred_path "$raw"
+  return "$st"
+}
 draft_py() { "$PYTHON3" -I "$DRAFT_PY" "$@"; }
 
 desk_dir_ok() {
@@ -3181,8 +3208,8 @@ fingeronit ask — for agents. Ask your human for one narrow mail lookup.
 
   fingeronit ask --purpose "SENTENCE" (--from ADDR | --to ADDR) --about "WORDS"
                  --days N [--max N] [--read [--newest | --oldest]]
-                 [--then ...next lookup...] [--chars N] [--check] [--wait SECONDS]
-  fingeronit ask --json < request.json
+                 [--then ...next lookup...] [--chars N] [--clean] [--check] [--wait SECONDS]
+  fingeronit ask --json < request.json   (add "clean": true for --clean)
 
 Every lookup names one full address, one to six words about the topic, and a
 time window. --from is mail that address sent; --to is mail sent to it. You get
@@ -3198,6 +3225,16 @@ keeps the start. A thread found by two lookups is read and sent once; the
 second lookup points at the first ("same_as_lookup"). Each text says how many
 characters were left out, and "text_length" is the whole thread's length. Your human sees the purpose and every lookup, approves with Touch
 ID, sees what matched, and decides whether it goes to you. Attachments never do.
+
+Each message in a text is headed with From, To, Cc and Bcc (Bcc is known only
+for mail your human sent), its date and id.
+
+--clean   leave out what a thread repeats: a reply's quoted copy of earlier
+          messages in the same thread ("On ... wrote:", "> " lines, Original
+          Message blocks) becomes "[quoted earlier message removed]", and HTML,
+          images, tracking pixels and invisible characters are stripped, the
+          way bleach strips them. A quote of mail not in the thread is kept.
+          Use it unless you need the quoted copies; your budget goes further.
 
 --check only checks the request and prints what your human would read.
 --wait is how long to wait for them (default 600 seconds).
@@ -3509,7 +3546,7 @@ desk_try() {
 # Open the door for one approved request, run its searches, shut the door.
 # What comes back waits in DESK_ANSWER until you decide.
 desk_run() {
-  local name="$1" job="$2" work reason n i st line tid at rest want seen=""
+  local name="$1" job="$2" work reason n i st line tid at rest want seen="" clean
   local -a sargs
   work="$LIVE/desk"
   DESK_ANSWER=""
@@ -3531,6 +3568,7 @@ desk_run() {
     return 4
   fi
   n="$(printf '%s' "$job" | job_py count)"
+  clean="$(printf '%s' "$job" | job_py clean)"
   i=0
   while [[ "$i" -lt "$n" ]]; do
     sargs=()
@@ -3552,7 +3590,7 @@ desk_run() {
         # A thread an earlier lookup already read is sent once.
         [[ " $seen " == *" $tid "* ]] && continue
         seen="$seen $tid"
-        desk_try "$work/t${i}_$tid.md" mail thread read "$tid" --markdown \
+        read_thread_text "$work/t${i}_$tid.md" "$tid" "$clean" try \
           || shred_path "$work/t${i}_$tid.md"
       done 4< "$work/l$i.tsv"
     fi
@@ -3817,7 +3855,7 @@ cmd_desk() {
   need_name "$name"
   provider_load "$name"
   need_tools
-  [[ -f "$JOB_PY" && -f "$DRAFT_PY" ]] || die "lib/job.py or lib/draft.py is missing"
+  [[ -f "$JOB_PY" && -f "$DRAFT_PY" && -f "$THREAD_PY" ]] || die "lib/job.py, lib/draft.py or lib/thread.py is missing"
   [[ -f "$(instance_dir "$name")/sealed.box" ]] || die "instance $name has no seal. Sign in first: fingeronit login"
   DESK_NAME="$name"
   desk_open

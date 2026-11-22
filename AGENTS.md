@@ -5,6 +5,7 @@ This directory is fingeronit: a Touch ID lock in front of a personal mail CLI (H
 ## Using it
 
 - **Get mail only through `bin/fingeronit ask`.** Each request names a purpose and up to 3 narrow lookups: one full address, a few topic words, a time window, a few threads. Your human approves it at `fingeronit desk` with Touch ID and sees the results before you do. Run `bin/fingeronit ask --help` for the rules, and `--check` to test a request without asking.
+- **Use `--clean` with `--read`** unless you need a reply's quoted copies: it leaves out quoted history that repeats the thread, and HTML, so your text budget goes to new words. Every message is headed with From, To, Cc and Bcc.
 - **Leave email only as a draft, through `bin/fingeronit draft`.** Your human reads the whole draft and its attachments at the desk and approves it with Touch ID. It never sends; your human sends it from HEY. Run `bin/fingeronit draft --help` for the rules.
   - Write the body to a file and pass `--body-file`. Run with `--check` first to see what your human will see.
   - Attach any file in your human's home folder by full path. If its folder is not yet allowed, **send the request anyway**: the desk shows your human the folder and they allow it for this draft or for good. Never stop to ask them to edit `lockenv.cfg`, and never edit it yourself.

@@ -473,8 +473,35 @@ def cmd_search(a):
     emit(out)
 
 
+def _contacts(header_value):
+    return [{"name": decode_hdr(name), "email_address": addr}
+            for name, addr in getaddresses([header_value]) if addr]
+
+
+def thread_entries(th):
+    """The thread in the shape `hey thread read --json` uses, with To, Cc and Bcc."""
+    out = []
+    for m in th.get("messages") or []:
+        sender = _contacts(get_header(m, "From"))
+        out.append({
+            "id": m.get("id"), "kind": "message", "created_at": get_header(m, "Date"),
+            "creator": sender[0] if sender else {"name": decode_hdr(get_header(m, "From")),
+                                                 "email_address": ""},
+            "recipients": {"to": _contacts(get_header(m, "To")),
+                           "cc": _contacts(get_header(m, "Cc")),
+                           "bcc": _contacts(get_header(m, "Bcc"))},
+            "subject": decode_hdr(get_header(m, "Subject")),
+            "body": message_body(m),
+            "attachments": [{"filename": x["filename"]} for x in attachments_of(m, require_id=False)],
+        })
+    return out
+
+
 def cmd_thread_read(a):
     th = api_get("/threads/" + _q(a.thread_id), {"format": "full"})
+    if a.json_top or getattr(a, "json_read", False) or getattr(a, "json_g_thread", False):
+        emit(thread_entries(th))
+        return
     blocks = []
     for m in th.get("messages") or []:
         lines = ["### " + (decode_hdr(get_header(m, "Subject")) or "(no subject)"),
@@ -482,6 +509,8 @@ def cmd_thread_read(a):
                  "To: " + decode_hdr(get_header(m, "To"))]
         if get_header(m, "Cc"):
             lines.append("Cc: " + decode_hdr(get_header(m, "Cc")))
+        if get_header(m, "Bcc"):
+            lines.append("Bcc: " + decode_hdr(get_header(m, "Bcc")))
         lines.append("Date: " + get_header(m, "Date"))
         lines.append("")
         lines.append(message_body(m))
@@ -775,7 +804,7 @@ def build_parser():
     s.add_argument("--page", type=int, default=1, metavar="N")
 
     t = group("thread", "Read threads")
-    r = leaf(t, "read", cmd_thread_read, "Read a thread as markdown")
+    r = leaf(t, "read", cmd_thread_read, "Read a thread as markdown, or --json with To, Cc and Bcc")
     r.add_argument("thread_id")
     r.add_argument("--markdown", action="store_true",
                    help="markdown output (the default)")
