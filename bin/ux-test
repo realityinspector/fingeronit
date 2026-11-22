@@ -18,6 +18,10 @@ export HOME="$UXHOME"
 export FINGERONIT_KEEPER_LOCAL=1
 export FINGERONIT_SECURITY="$UXHOME/security-stub"
 export FINGERONIT_DESK_DIR="$UXHOME/desk"
+# The desk's nudges go to a log, never to a real notification.
+export FINGERONIT_NUDGE_CMD="$UXHOME/nudge-stub"
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/nudges.log"\n' "$UXHOME" > "$FINGERONIT_NUDGE_CMD"
+chmod 700 "$FINGERONIT_NUDGE_CMD"
 cat > "$FINGERONIT_SECURITY" << EOF
 #!/bin/bash
 # Stub keychain. The marker file stands for one item under service "hey".
@@ -430,6 +434,7 @@ make_root() {
   cp "$HERE/../lib/draft.py" "$ROOT/lib/draft.py"
   cp "$HERE/../lib/thread.py" "$ROOT/lib/thread.py"
   cp "$HERE/../lib/local.py" "$ROOT/lib/local.py"
+  cp "$HERE/../lib/nudge.py" "$ROOT/lib/nudge.py"
   chmod 700 "$ROOT/lib/keeper"
   chmod 700 "$ROOT/bin/fingeronit"
   ln -s bin/fingeronit "$ROOT/fingeronit"
@@ -1813,6 +1818,49 @@ def desk_gone(root):
     must(p.returncode == 75 and b"desk closed" in out, "agent was not told the desk went: %s %s" % (p.returncode, out))
     must(took < 5, "the agent heard only after %.0fs" % took)
 
+def nudge(root):
+    """A request waiting at the desk raises a notification with no mail content in it,
+    and an agent that times out is told whether the desk ever showed the request."""
+    import json
+    ddir = os.environ["FINGERONIT_DESK_DIR"]
+    log = os.path.join(os.environ["HOME"], "nudges.log")
+    with open(os.path.join(root, "lockenv.cfg"), "w") as f:
+        f.write("desk_nudge_final_seconds = 3\ndesk_nudge_minutes = 0\n")
+    state = {}
+    def first(root, slice_):
+        state["a"] = ask_cmd(root, *(GOOD + ["--wait", "25"]), wait=False)
+    def shown(root, slice_):
+        # The desk is on A's request. B queues behind it and is never shown.
+        state["b"] = ask_cmd(root, *(GOOD[:5] + ["beta", "--days", "30", "--wait", "6"]), wait=False)
+        out, err = state["b"].communicate(timeout=90)
+        ans = json.loads(out.decode())
+        must(state["b"].returncode == 124 and ans["desk_saw_it"] is False,
+             "a request behind another was not reported as never shown: %s %s" % (state["b"].returncode, out))
+        out, err = state["a"].communicate(timeout=90)
+        ans = json.loads(out.decode())
+        must(state["a"].returncode == 124 and ans["desk_saw_it"] is True,
+             "a request the desk showed was not reported as shown: %s %s" % (state["a"].returncode, out))
+        state["id"] = err.decode().split("(request ")[1][:6]
+        time.sleep(2)
+        text = open(log).read()
+        must("ask %s is waiting at your desk" % state["id"] in text, "no nudge when the request arrived: %r" % text)
+        import re
+        must(re.search(r"ask %s times out in [1-3] s" % state["id"], text), "no last nudge before the wait ran out: %r" % text)
+        for secret in ("alpha", "news@example.com", "Find the", "purpose", "beta"):
+            must(secret not in text, "a nudge carried mail content (%r): %r" % (secret, text))
+        must(not os.listdir(os.path.join(ddir, "in")), "the agent's timed-out request was left queued")
+    steps = [
+        {"wait": "Waiting for agent requests", "check": first},
+        {"wait": "Approve with Touch ID? [y/N] ", "check": shown, "send": "n\r"},
+        {"wait": "Said no."},
+        {"wait": "Waiting for agent requests", "send": "q"},
+        {"wait": "Desk closed."},
+    ]
+    code, text = drive(root, ["desk"], steps, 60)
+    must(code == 0, "desk exit %s" % code)
+    must(not os.path.exists(os.path.join(ddir, "open")) or not os.listdir(os.path.join(ddir, "open")),
+         "the desk left its notes of waiting requests behind")
+
 if __name__ == "__main__":
     root, name = sys.argv[1], sys.argv[2]
     {"story": story, "signin": signin, "already": already, "setup": setup_refused,
@@ -1824,7 +1872,7 @@ if __name__ == "__main__":
      "hangup": hangup, "orphaned": orphaned, "owned-elsewhere": owned_elsewhere,
      "signin-gmail": signin_gmail, "login-cli": login_cli, "gmail-export": gmail_export,
      "gmail-session": gmail_session, "desk": desk, "drafts": drafts, "desk-gone": desk_gone,
-     "local-nl": local_nl}[name](root)
+     "local-nl": local_nl, "nudge": nudge}[name](root)
 PY
   chmod 700 "$1"
 }
@@ -1935,6 +1983,12 @@ root="$ROOT"
 python3 "$root/drive.py" "$root" signin
 python3 "$root/drive.py" "$root" desk-gone
 pass "a desk whose Terminal closes mid-request tells the agent at once"
+
+make_root
+root="$ROOT"
+python3 "$root/drive.py" "$root" signin
+python3 "$root/drive.py" "$root" nudge
+pass "nudges: a waiting request raises a notification with no mail content; a timeout says whether the desk showed it"
 
 make_root
 root="$ROOT"

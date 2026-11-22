@@ -61,6 +61,7 @@ JOB_PY="$ROOT/lib/job.py"
 DRAFT_PY="$ROOT/lib/draft.py"
 THREAD_PY="$ROOT/lib/thread.py"
 LOCAL_PY="$ROOT/lib/local.py"
+NUDGE_PY="$ROOT/lib/nudge.py"
 DESK_DIR="/private/tmp/fingeronit-desk.$(id -u)"
 TOUCH_CODE=""
 # The test harness copies fingeronit to /tmp/fingeronit-ux.* and may swap in stubs.
@@ -3259,7 +3260,12 @@ JSON form: {"purpose": "...", "lookups": [{"from": "a@example.com",
 Exit codes: 0 sent, 2 refused, 3 your human said no, 4 the mail service
 failed, 5 Touch ID was cancelled, 75 no desk is open (ask your human to run
 fingeronit-desk.sh), 124 timed out.
-The answer is JSON on stdout.
+The answer is JSON on stdout. On 124 it carries "desk_saw_it": true if the desk
+showed your human the request and nobody answered, false if the desk never
+showed it (busy with another request, or not being watched). While you wait,
+the desk nudges your human (a notification and the bell: "ask 3f2a9c is
+waiting"; nothing of your purpose or lookups), again every few minutes, and
+once more shortly before your --wait ends. Do not retry on your own.
 EOF
 }
 
@@ -3334,15 +3340,20 @@ desk_send() {
   id="$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')"
   # The desk checks the request again from scratch: what it shows you is what
   # it re-read, not what this side says it checked.
-  printf '{"waiter": %s, "kind": "%s", "job": %s}\n' "$$" "$kind" "$req" > "$DESK_DIR/in/.$id.tmp"
+  # "wait" only times the desk's nudges ("times out in 60 s"); it opens nothing.
+  printf '{"waiter": %s, "kind": "%s", "wait": %s, "job": %s}\n' "$$" "$kind" "$wait" "$req" > "$DESK_DIR/in/.$id.tmp"
   mv -f "$DESK_DIR/in/.$id.tmp" "$DESK_DIR/in/$id.json"
   printf 'fingeronit: asked your human (request %s). Waiting up to %ss for them to approve it with Touch ID.\n' "${id:0:6}" "$wait" >&2
   out="$DESK_DIR/out/$id.json"
   while [[ ! -f "$out" ]]; do
     if [[ "$t" -ge "$wait" ]]; then
       rm -f "$DESK_DIR/in/$id.json"
-      ask_out "no answer in ${wait}s. Your human may be away; ask again later." 124
-      return
+      if [[ -e "$DESK_DIR/seen/$id" ]]; then
+        printf '{"ok": false, "error": "no answer in %ss. The desk showed your human this request and it was not answered (away, or not yet read). Ask again later.", "desk_saw_it": true}\n' "$wait"
+      else
+        printf '{"ok": false, "error": "no answer in %ss. The desk never showed this request: it was busy with another, or not being watched. Ask again later.", "desk_saw_it": false}\n' "$wait"
+      fi
+      return 124
     fi
     if ! desk_alive; then
       rm -f "$DESK_DIR/in/$id.json"
@@ -3405,7 +3416,8 @@ text you proposed. If body_edited is false, the saved body is that text. If it
 is true, you cannot know the saved text: ask your human what changed.
 
 Exit codes: 0 draft saved, 2 refused, 3 your human said no, 4 the mail service
-failed, 5 Touch ID was cancelled, 75 no desk is open, 124 timed out.
+failed, 5 Touch ID was cancelled, 75 no desk is open, 124 timed out (the JSON
+says "desk_saw_it": whether the desk ever showed your human the request).
 EOF
 }
 
@@ -3460,6 +3472,7 @@ cmd_draft() {
 
 DESK_ON=0
 DESK_BEAT_PID=""
+DESK_NUDGE_PID=""
 DESK_NAME=""
 DESK_ANSWER=""
 
@@ -3486,6 +3499,9 @@ desk_open() {
   DESK_ON=1
   desk_beat "$$" < /dev/null > /dev/null 2>&1 &
   DESK_BEAT_PID=$!
+  # The nudger: a notification and the bell when a request is waiting (lib/nudge.py).
+  "$PYTHON3" -I "$NUDGE_PY" run "$DESK_DIR" "$ROOT/lockenv.cfg" "$$" < /dev/null > /dev/null 2>&1 &
+  DESK_NUDGE_PID=$!
 }
 
 # Beats while the desk process lives and its Terminal is still there. Closing the
@@ -3508,9 +3524,11 @@ desk_close() {
   DESK_ON=0
   [[ -n "${DESK_BEAT_PID:-}" ]] && kill "$DESK_BEAT_PID" 2> /dev/null
   DESK_BEAT_PID=""
+  [[ -n "${DESK_NUDGE_PID:-}" ]] && kill "$DESK_NUDGE_PID" 2> /dev/null
+  DESK_NUDGE_PID=""
   rm -f "$DESK_DIR/desk.pid" "$DESK_DIR/desk.beat"
   local f
-  for f in "$DESK_DIR"/out/* "$DESK_DIR"/out/.* "$DESK_DIR"/in/* "$DESK_DIR"/in/.*; do
+  for f in "$DESK_DIR"/out/* "$DESK_DIR"/out/.* "$DESK_DIR"/in/* "$DESK_DIR"/in/.* "$DESK_DIR"/open/* "$DESK_DIR"/seen/*; do
     [[ -f "$f" ]] && shred_path "$f"
   done
   [[ -d "$DESK_DIR/stage" ]] && shred_path "$DESK_DIR/stage"
@@ -3532,6 +3550,7 @@ desk_reply() {
   { printf '%s\n' "$code"; printf '%s\n' "$body"; } > "$tmp"
   chmod 600 "$tmp"
   mv -f "$tmp" "$DESK_DIR/out/$id.json"
+  "$PYTHON3" -I "$NUDGE_PY" done "$DESK_DIR" "$id" 2> /dev/null || true
 }
 
 desk_waiting() {
@@ -3647,8 +3666,12 @@ for lk in ans.get("lookups", []):
 }
 
 desk_take() {
-  local file="$DESK_DIR/in/$1" id="${1%.json}" raw waiter req job st yn kind
+  local file="$DESK_DIR/in/$1" id="${1%.json}" raw waiter req job st yn kind arrived
+  arrived="$(stat -f %m "$file" 2> /dev/null || date +%s)"
   raw="$(head -c 70000 "$file" 2> /dev/null || true)"
+  # Leaving the queue is not being answered: the nudger keeps its note of the
+  # request (kind and timing, never the job) until desk_reply says it is done.
+  printf '%s' "$raw" | "$PYTHON3" -I "$NUDGE_PY" note "$DESK_DIR" "$id" "$arrived" 2> /dev/null || true
   rm -f "$file"
   waiter="$(printf '%s' "$raw" | "$PYTHON3" -I -c 'import json,sys
 try:
@@ -3658,7 +3681,10 @@ except ValueError:
 w = d.get("waiter") if isinstance(d, dict) else None
 print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null || true)"
   # Nobody is waiting for it any more: drop it unseen.
-  [[ "$waiter" =~ ^[0-9]+$ ]] && kill -0 "$waiter" 2> /dev/null || return 0
+  if ! { [[ "$waiter" =~ ^[0-9]+$ ]] && kill -0 "$waiter" 2> /dev/null; }; then
+    "$PYTHON3" -I "$NUDGE_PY" done "$DESK_DIR" "$id" 2> /dev/null || true
+    return 0
+  fi
   req="$(printf '%s' "$raw" | "$PYTHON3" -I -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("job")))' 2> /dev/null || printf 'null')"
   kind="$(printf '%s' "$raw" | "$PYTHON3" -I -c 'import json,sys; k = json.load(sys.stdin).get("kind", "ask"); print(k if k in ("ask", "draft") else "")' 2> /dev/null || true)"
   if [[ "$kind" == draft ]]; then
@@ -3679,6 +3705,7 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
     desk_waiting
     return 0
   fi
+  "$PYTHON3" -I "$NUDGE_PY" seen "$DESK_DIR" "$id" 2> /dev/null || true
   printf '\n\033[1mAn agent asks:\033[0m\n'
   printf '%s' "$job" | job_py describe "$ROOT/lockenv.cfg"
   printf '\n'
@@ -3798,6 +3825,7 @@ desk_take_draft() {
   outside="$(printf '%s' "$job" | draft_py outside)"
   prompt="Save this draft with Touch ID? [y = yes, e = edit the body, N = no] "
   [[ -z "$outside" ]] || prompt="Save this draft with Touch ID? [y = yes, a = yes and always allow those folders, e = edit the body, N = no] "
+  "$PYTHON3" -I "$NUDGE_PY" seen "$DESK_DIR" "$id" 2> /dev/null || true
   while true; do
     printf '\n\033[1mAn agent wants to leave a draft:\033[0m\n'
     printf '%s' "$job" | draft_py describe
@@ -4083,7 +4111,7 @@ cmd_desk() {
   need_name "$name"
   provider_load "$name"
   need_tools
-  [[ -f "$JOB_PY" && -f "$DRAFT_PY" && -f "$THREAD_PY" ]] || die "lib/job.py, lib/draft.py or lib/thread.py is missing"
+  [[ -f "$JOB_PY" && -f "$DRAFT_PY" && -f "$THREAD_PY" && -f "$NUDGE_PY" ]] || die "lib/job.py, lib/draft.py, lib/thread.py or lib/nudge.py is missing"
   [[ -f "$(instance_dir "$name")/sealed.box" ]] || die "instance $name has no seal. Sign in first: fingeronit login"
   DESK_NAME="$name"
   desk_open

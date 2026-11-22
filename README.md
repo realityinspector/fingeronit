@@ -184,6 +184,7 @@ bin/fingeronit draft --purpose "Send Pat the deck we discussed on Monday" \
 - **Limits** (`lockenv.cfg`): 10 recipients, 20,000 characters of body, 10 files, 5 drafts an hour.
 - **Size follows the mail service, not fingeronit.** HEY publishes no attachment limit and sends big files as download links ([HEY](https://www.hey.com/features/big-files/)), so HEY drafts have no size cap. Gmail allows 25 MB per message ([Google](https://support.google.com/mail/answer/6584)). Add `agent_draft_max_mb = N` to `lockenv.cfg` for a lower cap of your own. Over a limit, the refusal names the file that tipped it, so the agent can offer a link.
 - **The agent gets back** the draft id and each attachment's name, size and hash. No mail content.
+- **It is told whether you edited the body.** `"body_edited": true|false` says if you changed the body (`e`) before saving, and `"body_requested_sha256"` is the hash of the body the agent proposed, so it can record which text that was. If you edited it, the agent learns only that: not what you wrote, and not a hash of it (a hash of text you typed would let an agent test guesses at it). Putting the text back as it was counts as not edited.
 
 **Exit codes, for `ask` and `draft`:**
 
@@ -196,6 +197,12 @@ bin/fingeronit draft --purpose "Send Pat the deck we discussed on Monday" \
 | 5 | Touch ID was cancelled. |
 | 75 | No desk is open, or it closed mid-request. The agent hears within seconds. |
 | 124 | Timed out. |
+
+**Nudges.** A desk left open in another window is easy to miss, so it nudges you while a request waits: a macOS notification (`terminal-notifier` if installed, else `osascript`) and the terminal bell. It nudges when the request arrives, again every few minutes, and once more shortly before the agent's own `--wait` runs out ("draft 3f2a9c times out in 60 s").
+
+- **A nudge carries no mail.** It says only the kind (`ask`, `draft` or `sent`) and a short id, the same six characters the agent prints. The purpose, addresses, subjects and bodies stay in the desk window, because a notification can show on a locked screen or in a screen share.
+- **Your settings, not the agent's.** `desk_nudge` (`both`, `notify`, `bell` or `off`), `desk_nudge_minutes` (3; 0 means no repeats) and `desk_nudge_final_seconds` (60; 0 means no last call) in `lockenv.cfg` or `lockenv.local.cfg`. A desk that is open picks up an edit within seconds. No request can set them. The only thing a request supplies is its own `--wait`, which times the last nudge.
+- **The agent hears whether you saw it.** When a request times out (exit 124) its JSON says `"desk_saw_it": true` (the desk showed it to you and nobody answered) or `false` (the desk never showed it: busy with another request, or not being watched). That is all the desk can know; it cannot tell "away" from "ignored".
 
 **Failures.** A search or thread read that fails is retried twice by itself. If Touch ID is cancelled or the door will not open, the desk asks whether to try the same request again. A draft is never retried on its own, so you never get two copies.
 
@@ -262,6 +269,7 @@ If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AG
 | `tests/test_job.py` | Unit tests for the agent request rules. |
 | `lib/thread.py` | Turns a thread's JSON into text: From/To/Cc/Bcc headers, and clean mode (the default; `--full` turns it off). Tested by `tests/test_thread.py`. |
 | `docs/gmail.md` | How to make your own Google OAuth client. |
+| `lib/nudge.py` | The desk's nudges: a notification and the bell while a request waits, and the mark that tells a timed-out agent whether the desk showed it. Tested by `tests/test_nudge.py`. |
 | `lib/local.py`, `docs/local.md` | `fingeronit nl`: the local model's two small jobs, and the guide. Tested by `tests/test_local.py` against a fake Ollama. |
 | `lockenv.local.cfg` | Your own settings: the desk's "always allow" folders and `fingeronit nl` changes. Read after `lockenv.cfg`. Not in git. |
 | `lockenv.cfg` | The pinned HEY release and checksums, `idle_minutes`, and the agent limits. |
