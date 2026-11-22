@@ -100,6 +100,7 @@ Through the keeper, `gmail` may do only: `search`, `thread read`, `attachment li
 | `fingeronit desk [NAME]` | Lets agents ask. You approve each request with Touch ID, then choose whether its results go to the agent. |
 | `fingeronit ask ...` | For agents: one narrow lookup, waiting on your approval. `--help` lists the rules. |
 | `fingeronit draft ...` | For agents: one HEY draft, with attachments, waiting on your approval. It never sends. |
+| `fingeronit sent --draft-id ID` | For agents: was a draft fingeronit saved later sent? Waits on your approval; returns a state and a time, no mail. |
 | `fingeronit seal-live` | Puts a crashed session's login back in the seal. |
 | `fingeronit clean` | Shreds scratch that an abandoned session left behind. This also happens on its own at start. |
 | `fingeronit clean-old` | HEY only: removes an older HEY CLI login (`~/.config/hey-cli` and the keychain item `hey`) after you type REMOVE. |
@@ -195,8 +196,20 @@ bin/fingeronit draft --purpose "Send Pat the deck we discussed on Monday" \
 - **Limits** (`lockenv.cfg`): 10 recipients, 20,000 characters of body, 10 files, 5 drafts an hour.
 - **Size follows the mail service, not fingeronit.** HEY publishes no attachment limit and sends big files as download links ([HEY](https://www.hey.com/features/big-files/)), so HEY drafts have no size cap. Gmail allows 25 MB per message ([Google](https://support.google.com/mail/answer/6584)). Add `agent_draft_max_mb = N` to `lockenv.cfg` for a lower cap of your own. Over a limit, the refusal names the file that tipped it, so the agent can offer a link.
 - **The agent gets back** the draft id and each attachment's name, size and hash. No mail content.
+- **It is told whether you edited the body.** `"body_edited": true|false` says if you changed the body (`e`) before saving, and `"body_requested_sha256"` is the hash of the body the agent proposed, so it can record which text that was. If you edited it, the agent learns only that: not what you wrote, and not a hash of it (a hash of text you typed would let an agent test guesses at it). Putting the text back as it was counts as not edited.
 
-**Exit codes, for `ask` and `draft`:**
+**Learn whether a draft was sent (HEY only).** An agent that left a draft can ask whether it was later sent, without reading any mail:
+
+```sh
+bin/fingeronit sent --draft-id 777
+```
+
+- **It goes through the same desk.** You see the draft (id, recipients, subject, when saved), approve with Touch ID, then see the answer before the agent does. The door opens once, lists your drafts, and (only if the draft has left them) reads the one thread the draft belongs to.
+- **Only drafts fingeronit saved.** The desk remembers each draft id it saved for 30 days (`desk-issued`, next to the seal's other records, like the thread ids an `ask` returned). Any other id is refused. The agent names nothing but the id: the recipients, subject and thread come from that record, so a request cannot point the lookup anywhere else. Limit: 20 checks an hour (`agent_sent_checks_per_hour`, 60 at most).
+- **The answer:** `{"ok": true, "draft_id": "777", "state": "sent" | "still_draft" | "unknown", "sent_at": "2026-11-21T14:03:00Z" | null, "note": "..."}`. Nothing else.
+- **How far HEY is trusted.** A draft still in HEY's drafts is `still_draft`. A draft that has left them might have been sent, discarded, or turned into another draft, and HEY does not say which, so "gone" alone is never "sent". It is `sent` only when the draft is gone and a message in the draft's thread (a reply's thread, or the thread with the draft's subject sent to its address) was created after the draft was saved and is addressed to every address the draft had: `sent_at` is that message's time. Anything else is `unknown`. There is no `deleted`: HEY has no signal that tells a discarded draft from one sent somewhere fingeronit cannot see. The known gap: a draft you discard, followed by a different message you send to the same person in the same thread, reads as `sent`.
+
+**Exit codes, for `ask`, `draft` and `sent`:**
 
 | Code | Meaning |
 | --- | --- |
@@ -207,6 +220,12 @@ bin/fingeronit draft --purpose "Send Pat the deck we discussed on Monday" \
 | 5 | Touch ID was cancelled. |
 | 75 | No desk is open, or it closed mid-request. The agent hears within seconds. |
 | 124 | Timed out. |
+
+**Nudges.** A desk left open in another window is easy to miss, so it nudges you while a request waits: a macOS notification (`terminal-notifier` if installed, else `osascript`) and the terminal bell. It nudges when the request arrives, again every few minutes, and once more shortly before the agent's own `--wait` runs out ("draft 3f2a9c times out in 60 s").
+
+- **A nudge carries no mail.** It says only the kind (`ask`, `draft` or `sent`) and a short id, the same six characters the agent prints. The purpose, addresses, subjects and bodies stay in the desk window, because a notification can show on a locked screen or in a screen share.
+- **Your settings, not the agent's.** `desk_nudge` (`both`, `notify`, `bell` or `off`), `desk_nudge_minutes` (3; 0 means no repeats) and `desk_nudge_final_seconds` (60; 0 means no last call) in `lockenv.cfg` or `lockenv.local.cfg`. A desk that is open picks up an edit within seconds. No request can set them. The only thing a request supplies is its own `--wait`, which times the last nudge.
+- **The agent hears whether you saw it.** When a request times out (exit 124) its JSON says `"desk_saw_it": true` (the desk showed it to you and nobody answered) or `false` (the desk never showed it: busy with another request, or not being watched). That is all the desk can know; it cannot tell "away" from "ignored".
 
 **Failures.** A search or thread read that fails is retried twice by itself. If Touch ID is cancelled or the door will not open, the desk asks whether to try the same request again. A draft is never retried on its own, so you never get two copies.
 
@@ -248,7 +267,7 @@ If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AG
 
 - **To get mail,** run `bin/fingeronit ask` (see [Let an agent use it](#let-an-agent-use-it)). Your human approves each request at their desk. Do not ask for more than the task needs.
 - **To leave an email for your human to send,** run `bin/fingeronit draft`. It never sends.
-- **You may also run** `bin/build`, `bin/fingeronit doctor`, `status`, `version`, `help`, and `ask`/`draft` with `--help` or `--check`.
+- **You may also run** `bin/build`, `bin/fingeronit doctor`, `status`, `version`, `help`, and `ask`/`draft`/`sent` with `--help` or `--check`. (`sent` asks whether a draft you left was sent; see above.)
 - **Do not** run any other `fingeronit` command, or `hey`, `gmail`, `finger-touch`, `finger-seal`, `lib/providers/gmail.py`, or anything in `libexec/`.
 - **Do not** read `var/`, audit logs, sealed files, `~/fingeronit-export`, `~/.config/hey-cli`, or `~/.config/fingeronit-gmail`.
 - **Do not** search or list the user's email any other way, and do not try to widen a request that was refused or said no to.
@@ -273,6 +292,7 @@ If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AG
 | `tests/test_job.py` | Unit tests for the agent request rules. |
 | `lib/thread.py` | Turns a thread's JSON into text: From/To/Cc/Bcc headers, and clean mode (the default; `--full` turns it off). Tested by `tests/test_thread.py`. |
 | `docs/gmail.md` | How to make your own Google OAuth client. |
+| `lib/nudge.py` | The desk's nudges: a notification and the bell while a request waits, and the mark that tells a timed-out agent whether the desk showed it. Tested by `tests/test_nudge.py`. |
 | `lib/local.py`, `docs/local.md` | `fingeronit nl`: the local model's two small jobs, and the guide. Tested by `tests/test_local.py` against a fake Ollama. |
 | `lockenv.local.cfg` | Your own settings: the desk's "always allow" folders and `fingeronit nl` changes. Read after `lockenv.cfg`. Not in git. |
 | `lockenv.cfg` | The pinned HEY release and checksums, `idle_minutes`, and the agent limits. |

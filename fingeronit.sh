@@ -45,7 +45,7 @@ case "${1:-}" in
       for a in "$@"; do [[ "$a" == -* ]] && words=0; done
       case "$1" in
         find) ;;
-        help|status|clean-old|clean|login|ask|draft|nl|desk|session|seal-live|doctor|version|export|run|destroy|menu) words=0 ;;
+        help|status|clean-old|clean|login|ask|draft|sent|nl|desk|session|seal-live|doctor|version|export|run|destroy|menu|setup) words=0 ;;
       esac
     fi
     if [[ "$1" == *" "* || "$words" -eq 1 ]]; then

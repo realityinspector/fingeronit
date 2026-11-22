@@ -18,6 +18,10 @@ export HOME="$UXHOME"
 export FINGERONIT_KEEPER_LOCAL=1
 export FINGERONIT_SECURITY="$UXHOME/security-stub"
 export FINGERONIT_DESK_DIR="$UXHOME/desk"
+# The desk's nudges go to a log, never to a real notification.
+export FINGERONIT_NUDGE_CMD="$UXHOME/nudge-stub"
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/nudges.log"\n' "$UXHOME" > "$FINGERONIT_NUDGE_CMD"
+chmod 700 "$FINGERONIT_NUDGE_CMD"
 cat > "$FINGERONIT_SECURITY" << EOF
 #!/bin/bash
 # Stub keychain. The marker file stands for one item under service "hey".
@@ -185,6 +189,8 @@ def row(tid, subject, days, with_messages=True, creator=None):
 data = []
 if sys.argv[2] == "news@example.com":
     data = [row(888, "Sent reply", 4), row(889, "Old sent", 40)]
+elif sys.argv[2] == "pat@example.com":
+    data = [row(321, "The deck", 0), row(322, "Unrelated", 0)]
 elif sys.argv[3] == "news@example.com":
     data = [row(111, "Alpha note", 3), row(999, "Mentioned", 6)]
 elif sys.argv[1] == "news@example.com":
@@ -208,7 +214,10 @@ PY2
 fi
 if [[ "${1:-}" == "draft" && "${2:-}" == "list" ]]; then
   case " $* " in *" --all "*) ;; *) printf 'stub: draft list wants --all\n' >&2; exit 2 ;; esac
-  printf '{"ok":true,"data":[{"id":31,"subject":"Reply draft","summary":"SECRET-BODY draft","updated_at":"%s","addressed_contacts":[{"id":42,"email_address":"news@example.com"}]},{"id":32,"subject":"Other draft","updated_at":"%s","addressed_contacts":[{"id":9,"email_address":"someone@example.org"}]}]}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # A saved draft stays listed while var/draft-777-present exists (the sent check).
+  extra=""
+  [[ -f "$(dirname "$0")/../var/draft-777-present" ]] && extra=',{"id":777,"subject":"The deck","summary":"SECRET-BODY","updated_at":"2026-11-21T10:00:00Z","addressed_contacts":[{"id":9,"email_address":"pat@example.com"}]}'
+  printf '{"ok":true,"data":[{"id":31,"subject":"Reply draft","summary":"SECRET-BODY draft","updated_at":"%s","addressed_contacts":[{"id":42,"email_address":"news@example.com"}]},{"id":32,"subject":"Other draft","updated_at":"%s","addressed_contacts":[{"id":9,"email_address":"someone@example.org"}]}%s]}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$extra"
   exit 0
 fi
 if [[ "${1:-}" == "draft" && "${2:-}" == "show" ]]; then
@@ -246,6 +255,15 @@ fi
 if [[ "${1:-}" == "thread" && "${2:-}" == "read" ]]; then
   case " $* " in
     *" --json "*)
+      if [[ "${3:-}" == 321 && -f "$(dirname "$0")/../var/sent-thread" ]]; then
+        python3 -c '
+import json
+from datetime import datetime, timezone
+print(json.dumps({"ok": True, "data": [{"id": 5, "kind": "message", "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+  "creator": {"name": "Me", "email_address": "me@example.com"},
+  "recipients": {"to": [{"name": "Pat", "email_address": "pat@example.com"}], "cc": [], "bcc": []}, "body": "SECRET-SENT-BODY"}]}))'
+        exit 0
+      fi
       python3 -c '
 import json, sys
 t = sys.argv[1]
@@ -430,6 +448,7 @@ make_root() {
   cp "$HERE/../lib/draft.py" "$ROOT/lib/draft.py"
   cp "$HERE/../lib/thread.py" "$ROOT/lib/thread.py"
   cp "$HERE/../lib/local.py" "$ROOT/lib/local.py"
+  cp "$HERE/../lib/nudge.py" "$ROOT/lib/nudge.py"
   chmod 700 "$ROOT/lib/keeper"
   chmod 700 "$ROOT/bin/fingeronit"
   ln -s bin/fingeronit "$ROOT/fingeronit"
@@ -1460,7 +1479,7 @@ def gmail_export(root):
     must("Asking Gmail for mail to and from news@example.com" in all_text, "export did not say Gmail")
     must("Found 5:" in all_text, "gmail to-and-from did not find 5\n" + all_text)
     must("Exported 5 threads." in all_text, "gmail export count missing")
-    must("Gmail mentioned" in keep["text"], "a thread that only names the address was missed")
+    must("Gmail mentioned" in keep["text"], "a thread that only names the address was missed:\n" + keep["text"][:3000])
     text = keep["text"]
     for want in ("stub-gmail-thread 18c0a1b2c3d4e5f0", "stub-gmail-thread 18c0a1b2c3d4e5f1",
                  "stub-gmail-thread 18c0a1b2c3d4e5f2"):
@@ -1726,6 +1745,12 @@ def drafts(root):
         must(ans["draft_id"] == "777" and ans["where"] == "HEY drafts", "draft answer: %s" % ans)
         must(ans["attachments"][0]["sha256"] == hashlib.sha256(b"DECK-ORIGINAL").hexdigest(), "wrong hash")
         must("deck is attached" not in out.decode(), "mail content went back to the agent")
+        must(ans["body_edited"] is True, "the human edited the body but the agent was not told: %s" % ans)
+        must(ans["body_requested_sha256"] == hashlib.sha256(b"Hi Pat,\n\nThe deck is attached.\n\nSam\n").hexdigest(),
+             "the requested body's hash is wrong: %s" % ans)
+        must("EDITED-LINE" not in out.decode() and
+             hashlib.sha256(b"Hi Pat,\n\nThe deck is attached.\n\nSam\nEDITED-LINE\n").hexdigest() not in out.decode(),
+             "what the human typed, or its hash, went back to the agent")
         calls = [json.loads(l) for l in open(log)]
         must(len(calls) == 1, "expected one draft call: %s" % calls)
         args = calls[0]["args"]
@@ -1757,6 +1782,7 @@ def drafts(root):
     def allowed(root, slice_):
         out, _ = state["p"].communicate(timeout=20)
         must(state["p"].returncode == 0, "the draft from a newly allowed folder failed: %s" % out)
+        must(json.loads(out.decode())["body_edited"] is False, "an unedited draft was reported as edited: %s" % out)
         cfg = open(os.path.join(root, "lockenv.cfg")).read()
         local = open(os.path.join(root, "lockenv.local.cfg")).read()
         must(cards not in cfg and "agent_draft_folders = %s" % os.path.realpath(cards) in local,
@@ -1811,6 +1837,48 @@ def desk_orphan(root):
         raise SystemExit("a desk with no terminal kept running")
     log = open(os.path.join(root, "var/instances/temp/audit.log")).read()
     must("terminal-gone" in log, "the vanished terminal was not audited")
+    # TERM closes a desk at once.
+    pid, fd = os.forkpty()
+    if pid == 0:
+        os.chdir(root)
+        os.execv(root + "/fingeronit", [root + "/fingeronit", "desk"])
+    read_until(pid, fd, b"", 0, "Waiting for agent requests", time.time() + 30)
+    os.kill(pid, signal.SIGTERM)
+    end, gone = time.time() + 5 * float(os.environ.get("UX_SLOW", "1")), False
+    import select
+    while time.time() < end and not gone:
+        # Keep reading, as Terminal does: a full pty would block the desk's goodbye.
+        if select.select([fd], [], [], 0.1)[0]:
+            try:
+                os.read(fd, 65536)
+            except OSError:
+                pass
+        gone = os.waitpid(pid, os.WNOHANG)[0] != 0
+    os.close(fd)
+    if not gone:
+        os.kill(pid, 9)
+        raise SystemExit("a desk ignored TERM")
+    # A desk left with no terminal (here: a stand-in that ignores TERM) is stopped
+    # by fingeronit clean, and doctor names it first.
+    import subprocess
+    # Looks exactly like a desk to ps, ignores TERM like the old stuck ones did.
+    fake = subprocess.Popen(["/usr/bin/perl", "-e", '$0 = shift; $SIG{TERM} = "IGNORE"; sleep 1 while 1',
+                             "/bin/bash " + os.path.realpath(root) + "/bin/fingeronit desk temp"], start_new_session=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(0.5)
+        p = subprocess.run([root + "/fingeronit", "doctor"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        line = [l for l in p.stdout.splitlines() if "desks left running with no terminal" in l]
+        must(line and str(fake.pid) in line[0].split(), "doctor missed a stuck desk: %s" % p.stdout[-600:])
+        code, text = drive(root, ["clean"], [], 30)
+        must("left running with no terminal." in text, "clean did not stop the stuck desk: %s" % text)
+        try:
+            fake.wait(timeout=5 * float(os.environ.get("UX_SLOW", "1")))
+        except subprocess.TimeoutExpired:
+            raise SystemExit("the stuck desk is still running")
+    finally:
+        if fake.poll() is None:
+            fake.kill()
 
 def desk_gone(root):
     """A desk whose Terminal closes while it waits on Touch ID: the agent hears at once."""
@@ -1847,6 +1915,164 @@ def desk_gone(root):
     must(p.returncode == 75 and b"desk closed" in out, "agent was not told the desk went: %s %s" % (p.returncode, out))
     must(took < 5, "the agent heard only after %.0fs" % took)
 
+def sentcheck(root):
+    """fingeronit sent: only drafts this tool saved; the human approves with Touch ID and sees
+    the answer; the agent gets a state and a time and no mail."""
+    import json, subprocess
+    ddir = os.environ["FINGERONIT_DESK_DIR"]
+    home = os.path.dirname(ddir)
+    var = os.path.join(root, "var")
+    def sent_cmd(*args, wait=True, stdin=None):
+        p = subprocess.Popen([os.path.join(root, "fingeronit"), "sent", *args],
+                             stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        if not wait:
+            return p
+        out, err = p.communicate(input=stdin.encode() if stdin is not None else None, timeout=30)
+        return p.returncode, out.decode(), err.decode()
+    def flag(name, on):
+        path = os.path.join(var, name)
+        if on:
+            open(path, "w").close()
+        elif os.path.exists(path):
+            os.unlink(path)
+    # Refused before anyone is asked.
+    for args, why in [([], "--draft-id takes"), (["--draft-id", "abc"], "digits"), (["--draft-id", "1", "--to", "a@b.example"], "unknown flag"),
+                      (["--draft-id", "1", "--draft-id", "2"], "once")]:
+        code, out, _ = sent_cmd(*args)
+        must(code == 2 and why in out, "sent was not refused for %r: %s %s" % (args, code, out))
+    code, out, _ = sent_cmd("--json", stdin='{"draft_id": "1", "to": "x@y.example"}')
+    must(code == 2 and "unknown field" in out, "an extra JSON field was allowed: %s" % out)
+    code, out, _ = sent_cmd("--check", "--draft-id", "777")
+    must(code == 0 and "Nothing was asked" in out, "sent --check: %s %s" % (code, out))
+    code, out, _ = sent_cmd("--draft-id", "777")
+    must(code == 75, "sent without a desk: %s %s" % (code, out))
+    body = os.path.join(home, "body.md")
+    with open(body, "w") as f:
+        f.write("Hi Pat,\n\nThe deck is attached.\n\nSam\n")
+    base = ["--purpose", "Send Pat the deck we talked about on Monday", "--to", "pat@example.com",
+            "--subject", "The deck", "--body-file", body]
+    state = {}
+    cases = [  # what the human does to the mail world, and the state the agent must get
+        ("still_draft", lambda: (flag("draft-777-present", True), flag("sent-thread", False))),
+        ("unknown", lambda: (flag("draft-777-present", False), flag("sent-thread", False))),
+        ("sent", lambda: (flag("draft-777-present", False), flag("sent-thread", True))),
+    ]
+    def asked(root, slice_):
+        p = state["p"]
+        out, err = p.communicate(timeout=20)
+        must(p.returncode == 0, "draft exit %s: %s %s" % (p.returncode, out, err))
+        state["p"] = sent_cmd("--draft-id", "999", wait=False)
+    def refused(root, slice_):
+        out, _ = state["p"].communicate(timeout=20)
+        must(state["p"].returncode == 2 and b"not left by an approved fingeronit draft" in out,
+             "a draft fingeronit never saved was checked: %s" % out)
+        state["i"] = 0
+        start_case(root, slice_)
+    def start_case(root, slice_):
+        cases[state["i"]][1]()
+        state["p"] = sent_cmd("--draft-id", "777", wait=False)
+    def shown(root, slice_):
+        for want in ("Draft:    777, to pat@example.com", '"The deck"', "reads no mail text"):
+            must(want in slice_, "the sent check screen lacks %r: %s" % (want, slice_))
+        must(not live_lock(root), "the door opened before approval")
+    def review(root, slice_):
+        want = cases[state["i"]][0]
+        must("draft 777: " + want in slice_, "the human was not shown the state %r: %s" % (want, slice_))
+        for secret in ("SECRET", "stub-draft-body"):
+            must(secret not in slice_.split("This is what would go to the agent:")[-1], "mail content in the review: %s" % slice_)
+        must(not live_lock(root) and not live_cred(root), "the door was open during review")
+    def answered(root, slice_):
+        p = state["p"]
+        out, err = p.communicate(timeout=20)
+        must(p.returncode == 0, "sent exit %s: %s %s" % (p.returncode, out, err))
+        ans = json.loads(out.decode())
+        want = cases[state["i"]][0]
+        must(ans["state"] == want and ans["draft_id"] == "777" and ans["ok"] is True, "wrong answer: %s" % ans)
+        if want == "sent":
+            must(ans["sent_at"] and ans["sent_at"].endswith("Z"), "no time on a sent draft: %s" % ans)
+        else:
+            must(ans["sent_at"] is None, "a time on a draft that was not sent: %s" % ans)
+        must("SECRET" not in out.decode() and "Pat" not in out.decode(), "mail content went to the agent: %s" % out)
+        must(set(ans) == {"ok", "draft_id", "state", "sent_at", "note"}, "unexpected fields: %s" % ans)
+        state["i"] += 1
+        if state["i"] < len(cases):
+            start_case(root, slice_)
+        else:
+            state["p"] = sent_cmd("--draft-id", "777", wait=False)
+    def no(root, slice_):
+        out, _ = state["p"].communicate(timeout=20)
+        must(state["p"].returncode == 3 and b"said no" in out, "a no was not passed on: %s" % out)
+        log = open(os.path.join(root, "var/instances/temp/audit.log")).read()
+        must("sent-check-approved" in log and "sent-check-answered" in log and "sent-check-said-no" in log,
+             "the sent checks were not audited")
+    steps = [
+        {"wait": "Waiting for agent requests", "check": lambda r, s: state.__setitem__("p", draft_cmd(r, *base, wait=False))},
+        {"wait": "N = no] ", "send": "y\r"},
+        {"wait": "Draft saved in HEY. It was not sent."},
+        {"wait": "Waiting for agent requests", "check": asked},
+        {"wait": "Refused a sent check that broke the rules.", "check": refused},
+    ]
+    for _ in cases:
+        steps += [
+            {"wait": "Approve with Touch ID? [y/N] ", "check": shown, "send": "y\r"},
+            {"wait": "Send this to the agent? [y/N] ", "check": review, "send": "y\r"},
+            {"wait": "Sent."},
+            {"wait": "Waiting for agent requests", "check": answered},
+        ]
+    steps += [
+        {"wait": "Approve with Touch ID? [y/N] ", "send": "n\r"},
+        {"wait": "Said no."},
+        {"wait": "Waiting for agent requests", "check": no, "send": "q"},
+        {"wait": "Desk closed."},
+    ]
+    code, text = drive(root, ["desk"], steps, 120)
+    must(code == 0, "desk exit %s" % code)
+    must(not live_lock(root) and seal(root), "the desk left the door open or lost the seal")
+
+def nudge(root):
+    """A request waiting at the desk raises a notification with no mail content in it,
+    and an agent that times out is told whether the desk ever showed the request."""
+    import json
+    ddir = os.environ["FINGERONIT_DESK_DIR"]
+    log = os.path.join(os.environ["HOME"], "nudges.log")
+    with open(os.path.join(root, "lockenv.cfg"), "w") as f:
+        f.write("desk_nudge_final_seconds = 3\ndesk_nudge_minutes = 0\n")
+    state = {}
+    def first(root, slice_):
+        state["a"] = ask_cmd(root, *(GOOD + ["--wait", "25"]), wait=False)
+    def shown(root, slice_):
+        # The desk is on A's request. B queues behind it and is never shown.
+        state["b"] = ask_cmd(root, *(GOOD[:5] + ["beta", "--days", "30", "--wait", "6"]), wait=False)
+        out, err = state["b"].communicate(timeout=90)
+        ans = json.loads(out.decode())
+        must(state["b"].returncode == 124 and ans["desk_saw_it"] is False,
+             "a request behind another was not reported as never shown: %s %s" % (state["b"].returncode, out))
+        out, err = state["a"].communicate(timeout=90)
+        ans = json.loads(out.decode())
+        must(state["a"].returncode == 124 and ans["desk_saw_it"] is True,
+             "a request the desk showed was not reported as shown: %s %s" % (state["a"].returncode, out))
+        state["id"] = err.decode().split("(request ")[1][:6]
+        time.sleep(2)
+        text = open(log).read()
+        must("ask %s is waiting at your desk" % state["id"] in text, "no nudge when the request arrived: %r" % text)
+        import re
+        must(re.search(r"ask %s times out in [1-3] s" % state["id"], text), "no last nudge before the wait ran out: %r" % text)
+        for secret in ("alpha", "news@example.com", "Find the", "purpose", "beta"):
+            must(secret not in text, "a nudge carried mail content (%r): %r" % (secret, text))
+        must(not os.listdir(os.path.join(ddir, "in")), "the agent's timed-out request was left queued")
+    steps = [
+        {"wait": "Waiting for agent requests", "check": first},
+        {"wait": "Approve with Touch ID? [y/N] ", "check": shown, "send": "n\r"},
+        {"wait": "Said no."},
+        {"wait": "Waiting for agent requests", "send": "q"},
+        {"wait": "Desk closed."},
+    ]
+    code, text = drive(root, ["desk"], steps, 60)
+    must(code == 0, "desk exit %s" % code)
+    must(not os.path.exists(os.path.join(ddir, "open")) or not os.listdir(os.path.join(ddir, "open")),
+         "the desk left its notes of waiting requests behind")
+
 if __name__ == "__main__":
     root, name = sys.argv[1], sys.argv[2]
     {"story": story, "signin": signin, "already": already, "setup": setup_refused,
@@ -1858,7 +2084,7 @@ if __name__ == "__main__":
      "hangup": hangup, "orphaned": orphaned, "owned-elsewhere": owned_elsewhere,
      "signin-gmail": signin_gmail, "login-cli": login_cli, "gmail-export": gmail_export,
      "gmail-session": gmail_session, "desk": desk, "drafts": drafts, "desk-gone": desk_gone, "desk-orphan": desk_orphan,
-     "local-nl": local_nl}[name](root)
+     "local-nl": local_nl, "nudge": nudge, "sentcheck": sentcheck}[name](root)
 PY
   chmod 700 "$1"
 }
@@ -1971,6 +2197,18 @@ python3 "$root/drive.py" "$root" desk-gone
 pass "a desk whose Terminal closes mid-request tells the agent at once"
 python3 "$root/drive.py" "$root" desk-orphan
 pass "a desk whose terminal vanishes without a hangup exits instead of spinning"
+
+make_root
+root="$ROOT"
+python3 "$root/drive.py" "$root" signin
+python3 "$root/drive.py" "$root" nudge
+pass "nudges: a waiting request raises a notification with no mail content; a timeout says whether the desk showed it"
+
+make_root
+root="$ROOT"
+python3 "$root/drive.py" "$root" signin
+python3 "$root/drive.py" "$root" sentcheck
+pass "sent: only drafts this tool saved; the human approves and sees the answer; the agent gets a state and a time, no mail"
 
 make_root
 root="$ROOT"
