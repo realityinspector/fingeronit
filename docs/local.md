@@ -7,7 +7,10 @@ fingeronit nl "find all the emails from Hyatt"
 fingeronit nl "what's my Hyatt Global Rewards number"
 fingeronit nl "let agents look back 180 days"
 fingeronit nl                      # asks what you want
+./fingeronit.sh "find all the emails from Hyatt"   # the same, from the one script
 ```
+
+It is also in the menu: "Ask in plain words".
 
 A model running on this Mac (through [Ollama](https://ollama.com)) turns the
 sentence into an ordinary fingeronit command. Then:
@@ -23,7 +26,7 @@ delete, archive or move anything: those requests are turned down.
 
 1. Install Ollama and start it (`open -a Ollama`, or `ollama serve`).
 2. Pull the model: `ollama pull gemma4:12b-it-qat`.
-3. Check: `fingeronit nl "is fingeronit working?"`.
+3. Check: `./fingeronit.sh setup` (it offers to download the model if it is missing), or `fingeronit doctor`.
 
 Settings, in `lockenv.cfg` (defaults) or `lockenv.local.cfg` (yours):
 

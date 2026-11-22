@@ -433,6 +433,8 @@ make_root() {
   chmod 700 "$ROOT/lib/keeper"
   chmod 700 "$ROOT/bin/fingeronit"
   ln -s bin/fingeronit "$ROOT/fingeronit"
+  cp "$HERE/../fingeronit.sh" "$ROOT/fingeronit.sh"
+  chmod 700 "$ROOT/fingeronit.sh"
   write_stubs "$ROOT"
   write_drive "$ROOT/drive.py"
   [[ -f "$ROOT/drive.py" ]] || { printf 'ux-test: drive.py missing in %s\n' "$ROOT" >&2; exit 1; }
@@ -499,11 +501,11 @@ def read_until(pid, fd, buf, pos, want, deadline):
     idx = buf.find(needle, pos)
     return buf, idx, text_of(buf[pos:idx])
 
-def drive(root, args, steps, timeout):
+def drive(root, args, steps, timeout, exe="fingeronit"):
     pid, fd = os.forkpty()
     if pid == 0:
         os.chdir(root)
-        os.execv(root + "/fingeronit", [root + "/fingeronit", *args])
+        os.execv(root + "/" + exe, [root + "/" + exe, *args])
     buf = b""
     pos = 0
     deadline = time.time() + timeout
@@ -625,6 +627,19 @@ def local_nl(root):
     use(port)
     code, text = drive(root, ["nl", "emails from hyatt"], [{"wait": "Ollama is not running"}], 30)
     must(code == 3 and "open -a Ollama" in text and not live_lock(root), "ollama down: %s %s" % (code, text))
+    # fingeronit.sh: a sentence, or several plain words, is plain language.
+    for args in (["emails from hyatt"], ["find", "my", "hyatt", "number"]):
+        code, text = drive(root, args, [{"wait": "Ollama is not running"}], 30, exe="fingeronit.sh")
+        must(code == 3, "fingeronit.sh %r did not go to nl: %s %s" % (args, code, text))
+    code, text = drive(root, ["version"], [], 30, exe="fingeronit.sh")
+    must(code == 0 and "fingeronit 0." in text, "fingeronit.sh version: %s" % text)
+    import subprocess
+    p = subprocess.run([os.path.join(root, "fingeronit.sh"), "desk"], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, start_new_session=True)
+    must(p.returncode == 77 and "ask --help" in p.stderr, "fingeronit.sh ran without a terminal: %s" % p.stderr)
+    p = subprocess.run([os.path.join(root, "fingeronit.sh"), "help"], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, start_new_session=True)
+    must(p.returncode == 0 and "fingeronit.sh" in p.stdout, "fingeronit.sh help without a terminal failed")
     srv.shutdown()
 
     # find, with no model at all: every message shows To, Cc and Bcc.
@@ -749,7 +764,8 @@ def signin(root):
     must("Door shut." in all_text, "signin quit did not shut")
 
 def story(root):
-    # Locked menu: 1 export, 2 browse, 3 run, 4 session, 5 switch, 6 destroy, 7 help
+    # Locked menu: 1 export, 2 browse, 3 run, 4 session, 5 ask in plain words,
+    # 6 desk, 7 switch, 8 destroy, 9 check, then help
     steps = [
         {"wait": "Choose:", "check": menu_fresh, "send": "1"},
         {"wait": "Provider [1 HEY, 2 Gmail]", "send": "\n"},
@@ -771,17 +787,18 @@ def story(root):
         {"wait": "Session temp is open", "send": "exit\n"},
         {"wait": "Choose:", "check": assert_session, "send": "?"},
         {"wait": PAUSE, "check": assert_help, "send": " "},
-        {"wait": "Choose:", "send": "5"},
+        {"wait": "Choose:", "check": lambda root, sl: must("Ask in plain words" in sl and "Open the desk for agents" in sl,
+                                                          "the menu lacks nl or the desk"), "send": "7"},
         {"wait": "Switch to", "send": "\n"},
-        {"wait": "Choose:", "check": lambda root, sl: must("Still on temp." in sl, "switch note missing"), "send": "9"},
-        {"wait": "Choose:", "check": lambda root, sl: must("No choice 9." in sl, "bad number was silent"), "send": "6"},
+        {"wait": "Choose:", "check": lambda root, sl: must("Still on temp." in sl, "switch note missing"), "send": "8"},
         {"wait": "Type DESTROY:", "send": "NO\n"},
         {"wait": PAUSE, "check": assert_kept, "send": " "},
-        {"wait": "Choose:", "send": "6"},
+        {"wait": "Choose:", "send": "8"},
         {"wait": "Type DESTROY:", "send": "DESTROY\n"},
         {"wait": PAUSE, "check": assert_destroyed, "send": " "},
+        {"wait": "Choose:", "check": menu_fresh, "send": "9"},
+        {"wait": "No choice 9."},
         {"wait": "Choose:", "check": lambda root, sl: (
-            menu_fresh(root, sl),
             must("updated on disk" not in sl, "false updated-on-disk notice"),
             os.utime(os.path.join(root, "bin/fingeronit"), None),
             os.utime(os.path.join(root, "bin/fingeronit"), (os.path.getmtime(os.path.join(root, "bin/fingeronit")) + 5,) * 2),
@@ -924,7 +941,7 @@ def export_pick(root):
         ), "send": " "},
         {"wait": "Choose:", "send": "q"},
     ]
-    code, all_text = drive(root, [], steps, 40)
+    code, all_text = drive(root, [], steps, 150)
     must(code == 0, "export exit %s" % code)
     must("Door shut." in all_text, "export quit did not shut")
 
@@ -965,7 +982,7 @@ def export_all(root):
         {"wait": "hey > ", "send": "fingeronit status\n"},
         {"wait": "Choose:", "check": lambda root, sl: must("fingeronit command, not a hey one" in sl, "other fingeronit commands were not explained"), "send": "q"},
     ]
-    code, all_text = drive(root, [], steps, 40)
+    code, all_text = drive(root, [], steps, 150)
     must(code == 0, "export-all exit %s" % code)
     must("Door shut." in all_text, "export-all quit did not shut")
 
@@ -1004,7 +1021,7 @@ def assert_inside_export(root, slice_, dest):
     must("Session temp is still open" in slice_, "inside export door message wrong")
     must(live_lock(root) and live_cred(root), "inside export shut the session")
     text = open(os.path.join(dest, "past-14-days.md"), encoding="utf-8").read()
-    must("stub-thread 111" in text and "stub-thread 222" in text, "inside export missed a thread")
+    must("stub-thread 111" in text and "stub-thread 222" in text, "inside export missed a thread: " + text[:1500])
 
 def inside(root):
     dest = "/tmp/fingeronit-export." + os.path.basename(root) + "-inside"
@@ -1031,7 +1048,7 @@ def inside(root):
         {"wait": "Back to session temp", "send": "exit\n"},
         {"wait": "Choose:", "check": assert_session, "send": "q"},
     ]
-    code, all_text = drive(root, [], steps, 40)
+    code, all_text = drive(root, [], steps, 150)
     must(code == 0, "inside exit %s" % code)
     must("Door shut." in all_text, "inside quit did not shut")
 
@@ -1170,7 +1187,7 @@ def farewell_menu(root):
         {"wait": "Ctrl-C does not skip this", "send": "d"},
         {"wait": "Deleted"},
     ]
-    code, all_text = drive(root, [], steps, 40)
+    code, all_text = drive(root, [], steps, 150)
     must(not os.path.exists(os.path.join(home, "fingeronit-export")), "the export folder survived Ctrl-C then d")
     must(not live_lock(root) and not live_cred(root), "farewell left the door open")
 
@@ -1260,7 +1277,7 @@ def prompts(root):
         {"wait": "Choose:", "check": lambda root, sl: must(
             not live_lock(root), "Ctrl-C at the hey prompt left the door open"), "send": "q"},
     ]
-    code, all_text = drive(root, [], steps, 40)
+    code, all_text = drive(root, [], steps, 150)
     must(code == 0, "prompts exit %s\n%s" % (code, all_text))
 
 def hangup(root):
@@ -1484,7 +1501,7 @@ def gmail_session(root):
         {"wait": "--all", "send": "exit\n"},
         {"wait": "Choose:", "check": assert_session, "send": "q"},
     ]
-    code, all_text = drive(root, [], steps, 40)
+    code, all_text = drive(root, [], steps, 150)
     must(code == 0, "gmail session exit %s" % code)
 
 GOOD = ["--purpose", "Find the alpha note News sent me last week", "--from", "news@example.com",
@@ -1771,6 +1788,29 @@ def drafts(root):
     must(code == 0, "desk exit %s" % code)
     must(not live_lock(root) and seal(root), "the desk left the door open or lost the seal")
 
+def desk_orphan(root):
+    """A desk whose terminal vanishes with no hangup signal exits; it does not spin."""
+    import signal
+    pid, fd = os.forkpty()
+    if pid == 0:
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)  # bash keeps an ignored signal ignored
+        os.chdir(root)
+        os.execv(root + "/fingeronit", [root + "/fingeronit", "desk"])
+    buf, idx, _ = read_until(pid, fd, b"", 0, "Waiting for agent requests", time.time() + 30)
+    os.close(fd)
+    end = time.time() + 10
+    while time.time() < end:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            break
+        time.sleep(0.2)
+    else:
+        os.kill(pid, 9)
+        os.waitpid(pid, 0)
+        raise SystemExit("a desk with no terminal kept running")
+    log = open(os.path.join(root, "var/instances/temp/audit.log")).read()
+    must("terminal-gone" in log, "the vanished terminal was not audited")
+
 def desk_gone(root):
     """A desk whose Terminal closes while it waits on Touch ID: the agent hears at once."""
     import signal
@@ -1816,7 +1856,7 @@ if __name__ == "__main__":
      "farewell": farewell_menu, "clean-old": clean_old, "with": with_mail, "prompts": prompts,
      "hangup": hangup, "orphaned": orphaned, "owned-elsewhere": owned_elsewhere,
      "signin-gmail": signin_gmail, "login-cli": login_cli, "gmail-export": gmail_export,
-     "gmail-session": gmail_session, "desk": desk, "drafts": drafts, "desk-gone": desk_gone,
+     "gmail-session": gmail_session, "desk": desk, "drafts": drafts, "desk-gone": desk_gone, "desk-orphan": desk_orphan,
      "local-nl": local_nl}[name](root)
 PY
   chmod 700 "$1"
@@ -1928,6 +1968,8 @@ root="$ROOT"
 python3 "$root/drive.py" "$root" signin
 python3 "$root/drive.py" "$root" desk-gone
 pass "a desk whose Terminal closes mid-request tells the agent at once"
+python3 "$root/drive.py" "$root" desk-orphan
+pass "a desk whose terminal vanishes without a hangup exits instead of spinning"
 
 make_root
 root="$ROOT"

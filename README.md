@@ -27,11 +27,22 @@ You need macOS on Apple silicon and the Xcode command line tools (`xcode-select 
 ```sh
 git clone https://github.com/realityinspector/fingeronit.git
 cd fingeronit
-bin/build                  # compile finger-touch, fetch and verify the pinned HEY CLI
-bin/fingeronit doctor          # checks everything, never unlocks
-./fingeronit                   # the menu: sign in once (HEY or Gmail), then pick what to do
+./fingeronit.sh setup      # build once, sign in once (HEY or Gmail), check the local model
+./fingeronit.sh            # the menu
 sudo bin/install-keeper    # optional, recommended: move the open login out of your user's reach
 ```
+
+**`./fingeronit.sh` is the one script to start from.** It sets up whatever is missing first:
+
+| You type | What happens |
+| --- | --- |
+| `./fingeronit.sh` | Builds if needed, then the menu. |
+| `./fingeronit.sh desk` | Builds and signs in if needed, then the desk for agents. |
+| `./fingeronit.sh "find my Hyatt rewards number"` | Plain language, through a model on this Mac (`fingeronit nl`). |
+| `./fingeronit.sh setup` | Build, sign in, and check the local model, each only if needed. |
+| `./fingeronit.sh COMMAND ...` | Any fingeronit command, such as `doctor`, `status` or `export --from ADDR`. |
+
+The menu has everything too: export, browse, run, session, ask in plain words, and the desk for agents. `bin/fingeronit` is the same tool without the setup step, and what agents call.
 
 Optional: `source bin/activate` puts `fingeronit` on your `PATH` from anywhere, and makes a bare `hey` refuse. It unlocks nothing.
 
@@ -135,7 +146,7 @@ Setup, model choice, and what each failure means: [docs/local.md](docs/local.md)
 Point an agent at this repo and say "set it up and use it". The agent can build it, check it, and ask for mail. It can never open the door itself.
 
 1. **The agent sets up:** `bin/build`, then `bin/fingeronit doctor`.
-2. **You run one script:** `./fingeronit-desk.sh` in your own Terminal. It builds fingeronit if needed, signs you in the first time (HEY or Gmail), then opens the desk. Keep that window open while the agent works. Optionally run `sudo bin/install-keeper` too.
+2. **You run one command:** `./fingeronit.sh desk` in your own Terminal, or choose "Open the desk for agents" in the menu. It builds fingeronit if needed, signs you in the first time (HEY or Gmail), then opens the desk. Keep that window open while the agent works. Optionally run `sudo bin/install-keeper` too.
 3. **The agent asks:**
 
    ```sh
@@ -246,7 +257,7 @@ If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AG
 
 | Path | What it is |
 | --- | --- |
-| `fingeronit-desk.sh` | One step for you: build, first sign-in, then the desk. |
+| `fingeronit.sh` | The one script to start from: sets up what is missing, then the menu, the desk, or plain language. |
 | `bin/fingeronit` | The CLI and menu (bash), and the provider table. |
 | `lib/keeper` | Holds an open login; runs `hey` or `gmail.py` only for its ticket (bash). Mirrors the provider table. |
 | `lib/providers/gmail.py` | The Gmail provider: a CLI with the same JSON shapes as `hey`'s, on `/usr/bin/python3`. |

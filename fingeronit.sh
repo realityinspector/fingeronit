@@ -1,0 +1,57 @@
+#!/bin/bash
+# fingeronit.sh: the one script to start from. Run it yourself, in Terminal.
+#
+#   ./fingeronit.sh                          set up what is missing, then the menu
+#   ./fingeronit.sh desk [NAME]              set up what is missing, then the desk for agents
+#   ./fingeronit.sh "find my Hyatt number"   plain language, through a model on this Mac
+#   ./fingeronit.sh setup [NAME]             build, sign in, check the local model
+#   ./fingeronit.sh COMMAND ...              any fingeronit command (./fingeronit.sh help)
+#
+# Setting up means: build once (bin/build), and sign in once per instance.
+# Agents never run this. They use bin/fingeronit ask and draft, through the desk.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd -P)"
+fo="$here/bin/fingeronit"
+
+if [[ ! -t 0 || ! -t 1 ]]; then
+  case "${1:-}" in
+    help|-h|--help|version|--version|status|doctor) exec "$fo" "$@" ;;
+  esac
+  printf 'fingeronit.sh is for you, in Terminal. Agents use: %s ask --help\n' "$fo" >&2
+  exit 77
+fi
+
+case "${1:-}" in
+  "")
+    "$fo" setup --build
+    exec "$fo"
+    ;;
+  desk)
+    name="${2:-temp}"
+    "$fo" setup --desk "$name"
+    printf '\nAgents point at: %s ask --help\n' "$fo"
+    exec "$fo" desk "$name"
+    ;;
+  setup)
+    shift
+    exec "$fo" setup "$@"
+    ;;
+  *)
+    # A sentence is plain language: one quoted argument with spaces, or several
+    # words with no flags that are not a fingeronit command ("find my hyatt number").
+    words=0
+    if [[ "$#" -gt 1 ]]; then
+      words=1
+      for a in "$@"; do [[ "$a" == -* ]] && words=0; done
+      case "$1" in
+        find) ;;
+        help|status|clean-old|clean|login|ask|draft|nl|desk|session|seal-live|doctor|version|export|run|destroy|menu) words=0 ;;
+      esac
+    fi
+    if [[ "$1" == *" "* || "$words" -eq 1 ]]; then
+      "$fo" setup --build
+      exec "$fo" nl "$*"
+    fi
+    exec "$fo" "$@"
+    ;;
+esac

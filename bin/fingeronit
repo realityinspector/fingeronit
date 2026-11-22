@@ -31,7 +31,7 @@ TOUCH="$BIN/finger-touch"
 LIVE="$ROOT/var/live"
 INSTANCES="$ROOT/var/instances"
 DEFAULT_NAME="temp"
-FINGERONIT_VERSION="0.5.0"
+FINGERONIT_VERSION="0.6.0"
 SELF_MTIME="$(stat -f %m "$BIN/fingeronit" 2>/dev/null || printf 0)"
 EXAMPLE_SENDER="news@example.com"
 EXPORT_AUTO=0
@@ -934,6 +934,10 @@ password), and nowhere else. Each instance is one provider.
                                    plain language, turned into a find or a
                                    setting by a local model (Ollama). You see
                                    the command and say yes first.
+  fingeronit setup [name]              build, sign in, check the local model; each only if needed
+  ./fingeronit.sh [desk|"sentence"|command]
+                                   the one script to start from: sets up what is
+                                   missing, then the menu, the desk, or nl
   fingeronit ask --help                for agents: how to ask for one narrow lookup
   fingeronit draft --help              for agents: how to leave a draft (it never sends)
   fingeronit seal-live                 put a crashed session back in the seal
@@ -1093,6 +1097,14 @@ cmd_doctor() {
     doctor_line ok "idle timeout: an open door closes after $(idle_label "$(idle_seconds)") with no keys"
   else
     doctor_line warn "idle timeout is off (idle_minutes = 0 in lockenv.cfg)"
+  fi
+  if [[ -f "$LOCAL_PY" ]]; then
+    local lm
+    if lm="$(local_py ping "$ROOT/lockenv.cfg" 2>&1)"; then
+      doctor_line ok "local model for fingeronit nl: $lm (Ollama, this Mac)"
+    else
+      doctor_line warn "fingeronit nl is not ready (everything else works): ${lm#fingeronit nl: }"
+    fi
   fi
   case "$(door_state)" in
     shut|self|mine) doctor_line ok "door: $(door_label)" ;;
@@ -2788,6 +2800,8 @@ menu_items() {
         provider_has_contacts && printf 'tui\tBrowse mail\tHEY'"'"'s full-screen view, shuts on quit\n'
         printf 'run\tRun a %s command\tone command, then shut\n' "$(provider_cmdname)"
         printf 'session\tOpen a shell session\t%s works until you exit\n' "$(provider_cmdname)"
+        printf 'nl\tAsk in plain words\ta local model plans it, you say yes\n'
+        printf 'desk\tOpen the desk for agents\tthey ask, you approve each one\n'
       fi
       ;;
   esac
@@ -2922,6 +2936,10 @@ menu_help() {
     Run           one hey or gmail command, like: box list. "help" needs no unlock.
                   Quotes work. A fingeronit export typed here runs as one.
     Session       a shell where hey (or gmail) works. fingeronit in there shows this menu.
+    Ask           in plain words, like: find my Hyatt rewards number. A model on this
+                  Mac (Ollama) plans it; you see the command and say yes. docs/local.md
+    Desk          lets agents ask (fingeronit ask). You approve each request with Touch
+                  ID and see the results first. q closes it.
     Check         fingeronit doctor: checksum, each provider's flags, tools.
                   Never unlocks. Run it after HEY or gmail.py changes.
     Destroy       shreds this instance's seal and key. Disconnect the
@@ -2929,6 +2947,7 @@ menu_help() {
 
   ${C_B}From the shell${C_0}
     fingeronit login [--provider hey|gmail] | status | session | run -- <args> | seal-live | clean-old | destroy [--all]
+    fingeronit nl "sentence" | find --sender WHO | desk | setup | doctor | help
 EOF
 }
 
@@ -3033,6 +3052,13 @@ menu_do() {
     tui) cmd_run "$name" tui || true ;;
     run) menu_run "$name" "$door" || return 1 ;;
     export) screen_title "export"; cmd_export "$name" || true ;;
+    nl) screen_title "ask in plain words"; nl_examples > /dev/tty; printf '\n' > /dev/tty; cmd_nl --instance "$name" || true ;;
+    desk)
+      screen_title "desk"
+      cmd_desk "$name" || true
+      MENU_NOTE="Desk closed. Agents cannot ask until you open it again."
+      return 1
+      ;;
     status) cmd_status "$name" || true ;;
     reseal) cmd_seal_live || true ;;
     destroy) screen_title "destroy"; cmd_destroy "$name" || true ;;
@@ -3258,7 +3284,7 @@ JSON form: {"purpose": "...", "lookups": [{"from": "a@example.com",
 
 Exit codes: 0 sent, 2 refused, 3 your human said no, 4 the mail service
 failed, 5 Touch ID was cancelled, 75 no desk is open (ask your human to run
-fingeronit-desk.sh), 124 timed out.
+fingeronit.sh desk), 124 timed out.
 The answer is JSON on stdout.
 EOF
 }
@@ -3328,7 +3354,7 @@ desk_send() {
   done
   t=0
   if ! desk_ready; then
-    ask_out "no desk is open. Ask your human to run: fingeronit-desk.sh (in their own Terminal), then ask again." 75
+    ask_out "no desk is open. Ask your human to run: $ROOT/fingeronit.sh desk (in their own Terminal), then ask again." 75
     return
   fi
   id="$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')"
@@ -3346,7 +3372,7 @@ desk_send() {
     fi
     if ! desk_alive; then
       rm -f "$DESK_DIR/in/$id.json"
-      ask_out "the desk closed before answering. Ask your human to run: fingeronit-desk.sh" 75
+      ask_out "the desk closed before answering. Ask your human to run: $ROOT/fingeronit.sh desk" 75
       return
     fi
     sleep 1
@@ -4007,7 +4033,7 @@ cmd_nl() {
     printf '%s' "$plan" | local_py setting-show "$ROOT/lockenv.cfg"
   fi
   if [[ "$intent" == desk ]]; then
-    printf 'Run it in a Terminal window you keep open: %s/fingeronit-desk.sh\n' "$ROOT"
+    printf 'Run it in a Terminal window you keep open: %s/fingeronit.sh desk\n' "$ROOT"
     return 0
   fi
   yn=""
@@ -4071,8 +4097,86 @@ local_setting() {
   printf '%s' "${v:-$def}"
 }
 
+# ---------------------------------------------------------------- setup
+
+# Build, sign in, and check the local model, each only if needed.
+#   fingeronit setup [NAME]           all three, telling you what it did
+#   fingeronit setup --build [NAME]   only the build (fingeronit.sh, before the menu)
+#   fingeronit setup --desk [NAME]    the build and sign-in (fingeronit.sh desk)
+setup_step() { printf '\n\033[1m%s\033[0m\n' "$1"; }
+
+cmd_setup() {
+  local name="$DEFAULT_NAME" what=all prov="" model st=0 yn
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --build) what=build ;;
+      --desk) what=desk ;;
+      -h|--help) printf 'fingeronit setup [--build | --desk] [NAME]: build, sign in, check the local model.\n'; return 0 ;;
+      -*) die "unknown setup flag: $1" ;;
+      *) name="$1" ;;
+    esac
+    shift
+  done
+  require_tty
+  need_name "$name"
+  # 1. Build, once. finger-touch is never rebuilt here: the keychain trusts that exact binary.
+  if [[ ! -x "$BIN/finger-touch" || ! -x "$BIN/finger-seal" ]]; then
+    setup_step "Building fingeronit (once)"
+    "$BIN/build"
+  elif [[ ! -x "$ROOT/libexec/hey" && ! -f "$(instance_dir "$name")/provider" ]]; then
+    setup_step "The HEY CLI is missing"
+    printf 'libexec/hey is missing. Gmail still works. For HEY, run: bin/build --force\n'
+    printf '(only if you have never signed in with this copy: --force rebuilds finger-touch).\n'
+  elif [[ "$what" == all ]]; then
+    printf 'Built: yes.\n'
+  fi
+  [[ "$what" == build ]] && return 0
+  # 2. Sign in, once per instance.
+  if [[ ! -f "$(instance_dir "$name")/sealed.box" ]]; then
+    setup_step "Sign in once (instance $name)"
+    while [[ "$prov" != hey && "$prov" != gmail ]]; do
+      prov=""
+      ask prov "Which mail? [1 HEY, 2 Gmail] " || return 1
+      case "$prov" in 1|hey|HEY|"") prov=hey ;; 2|gmail|Gmail) prov=gmail ;; esac
+    done
+    if [[ "$prov" == gmail ]]; then
+      printf 'Gmail needs your own Google OAuth client file. How to make one: %s/docs/gmail.md\n' "$ROOT"
+    fi
+    cmd_login --provider "$prov" "$name" || true
+    [[ -f "$(instance_dir "$name")/sealed.box" ]] || { printf '\nNot signed in. Run it again when ready.\n' >&2; return 1; }
+  elif [[ "$what" == all ]]; then
+    printf 'Signed in: %s (%s).\n' "$name" "$(provider_load "$name"; provider_title)"
+  fi
+  [[ "$what" == desk ]] && return 0
+  # 3. The local model, for fingeronit nl. Optional: everything else works without it.
+  setup_step "The local model (for plain language; optional)"
+  model="$(local_setting local_model gemma4:12b-it-qat)"
+  local err
+  set +e
+  err="$(local_py ping "$ROOT/lockenv.cfg" 2>&1 > /dev/null)"
+  st=$?
+  set -e
+  if [[ "$st" -eq 0 ]]; then
+    printf 'Ready: %s, through Ollama on this Mac.\n' "$model"
+  elif ! command -v ollama > /dev/null 2>&1; then
+    printf 'Ollama is not installed. For plain language (fingeronit nl), install it from https://ollama.com,\n'
+    printf 'then run: ollama pull %s\n' "$model"
+  elif [[ "$err" == *"not installed"* ]]; then
+    yn=""
+    ask yn "$model is not downloaded yet (about 7 GB). Download it now? [y/N] " || yn=""
+    if [[ "$yn" == y || "$yn" == Y ]]; then
+      ollama pull "$model" || printf 'The download did not finish. Run: ollama pull %s\n' "$model"
+    else
+      printf 'Later: ollama pull %s\n' "$model"
+    fi
+  else
+    printf '%s\n' "${err#fingeronit nl: }"
+  fi
+  printf '\nNext: fingeronit (the menu), fingeronit.sh desk (for agents), or fingeronit nl "..."\n'
+}
+
 cmd_desk() {
-  local name="$1" f key
+  local name="$1" f key rc
   require_tty
   need_name "$name"
   provider_load "$name"
@@ -4095,7 +4199,14 @@ cmd_desk() {
       continue
     fi
     key=""
-    IFS= read -r -s -n 1 -t 1 key < /dev/tty || true
+    rc=0
+    IFS= read -r -s -n 1 -t 1 key < /dev/tty 2> /dev/null || rc=$?
+    # Over 128 is the one-second timeout. Anything else means the terminal is
+    # gone (a window closed without a hangup): close, rather than spin.
+    if [[ "$rc" -ne 0 && "$rc" -le 128 ]]; then
+      audit "$name" desk terminal-gone
+      break
+    fi
     case "$key" in
       q|Q) break ;;
     esac
@@ -4189,6 +4300,7 @@ main() {
     draft) cmd_draft "$@" ;;
     find) cmd_find "$@" ;;
     nl) cmd_nl "$@" ;;
+    setup) cmd_setup "$@" ;;
     desk) cmd_desk "${1:-$DEFAULT_NAME}" ;;
     session) cmd_session "${1:-$DEFAULT_NAME}" ;;
     seal-live) cmd_seal_live ;;
@@ -4221,7 +4333,14 @@ main() {
         cmd_destroy "${1:-$DEFAULT_NAME}"
       fi
       ;;
-    *) die "unknown command: $cmd (try: fingeronit help)" ;;
+    *)
+      # A sentence is plain language: fingeronit "find my hyatt number"
+      if [[ "$cmd" == *" "* ]]; then
+        cmd_nl "$cmd" "$@"
+      else
+        die "unknown command: $cmd (try: fingeronit help)"
+      fi
+      ;;
   esac
 }
 

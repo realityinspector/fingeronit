@@ -322,7 +322,7 @@ def config_plan(p):
 
 SIMPLE = {"status": ("Show fingeronit's status: provider, seal, door.", "fingeronit status"),
           "doctor": ("Check fingeronit and its tools. It never unlocks.", "fingeronit doctor"),
-          "desk": ("Open the desk so agents can ask, in its own Terminal window.", "./fingeronit-desk.sh")}
+          "desk": ("Open the desk so agents can ask, in its own Terminal window.", "./fingeronit.sh desk")}
 
 
 # Checked before any model sees the sentence: fingeronit only reads, whatever a

@@ -17,8 +17,8 @@ This directory is fingeronit: a Touch ID lock in front of a personal mail CLI (H
 - **Ask for what the task needs, nothing more.** A refusal, a "no", or kept results are answers. Do not retry with a broader or reworded request to get around them.
 - **Do not add your own retries.** The desk already retries failed searches and thread reads, and offers your human a retry when Touch ID is cancelled or the login fails to open. It never retries a draft, so a draft is never saved twice.
 - **Exit codes:** 0 done, 2 refused (fix it, narrower), 3 your human said no (accept it), 4 the mail service failed (ask once more, the same request; then tell your human), 5 Touch ID was cancelled (ask your human before trying again), 124 timed out.
-- **Exit code 75 means no desk is open, or it closed while you waited** (you hear within seconds). Tell your human to run `./fingeronit-desk.sh` in their own Terminal.
-- **Setup you may run:** `bin/build`, `bin/fingeronit doctor`, `status`, `version`, `help`. Your human signs in (`./fingeronit`) and runs `sudo bin/install-keeper` themselves.
+- **Exit code 75 means no desk is open, or it closed while you waited** (you hear within seconds). Tell your human to run `./fingeronit.sh desk` in their own Terminal (or choose "Open the desk for agents" in the menu).
+- **Setup you may run:** `bin/build`, `bin/fingeronit doctor`, `status`, `version`, `help`. Never run `fingeronit.sh`: it is your human's. They sign in (`./fingeronit.sh setup`) and run `sudo bin/install-keeper` themselves.
 
 ## Never
 
