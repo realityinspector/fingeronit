@@ -19,8 +19,11 @@ class DraftTests(unittest.TestCase):
         os.mkdir(self.ok)
         self.deck = self.put("deck.pdf", b"deck-bytes")
         self.lim = dict(draft.DEFAULTS, folders=[self.ok], agent_draft_max_mb=1)
+        self.home = draft.HOME
+        draft.HOME = self.dir  # the temp folder plays the human's home
 
     def tearDown(self):
+        draft.HOME = self.home
         self.tmp.cleanup()
 
     def put(self, name, data, where=None):
@@ -70,7 +73,7 @@ class DraftTests(unittest.TestCase):
 
     def test_attachment_places(self):
         self.refused(self.req(attach=["/etc/hosts"]), "never attached")
-        self.refused(self.req(attach=[self.put("x.txt", b"x", self.dir)]), "outside the folders")
+        self.refused(self.req(attach=["/bin/ls"]), "outside your human's home folder")
         self.refused(self.req(attach=[self.put(".env", b"k")]), "hidden")
         self.refused(self.req(attach=[self.put("a/.git/config", b"k")]), "hidden")
         link = os.path.join(self.ok, "link.pdf")
@@ -78,13 +81,31 @@ class DraftTests(unittest.TestCase):
         self.refused(self.req(attach=[link]), "symlink")
         self.refused(self.req(attach=["deck.pdf"]), "full paths")
         self.refused(self.req(attach=[self.deck, self.deck]), "twice")
-        self.refused(self.req(attach=[self.deck]), "attachments are off", dict(self.lim, folders=[]))
-        home = dict(self.lim, folders=[os.path.expanduser("~")])
-        self.refused(self.req(attach=[self.deck]), "attachments are off", home)
+        self.refused(self.req(attach=[self.put("a/.git/config", b"k", self.dir)]), "hidden")
+
+    def test_outside_the_folders_is_asked_not_refused(self):
+        card = self.put("card.png", b"c", os.path.join(self.dir, "work", "cards"))
+        for lim in (self.lim, dict(self.lim, folders=[]), dict(self.lim, folders=[self.dir])):
+            j = draft.check(self.req(attach=[self.deck, card]), lim)
+            self.assertEqual(draft.outside(j), [os.path.dirname(card)] if lim["folders"] == [self.ok]
+                             else [self.ok, os.path.dirname(card)])
+        self.assertIn("Not in a folder you have allowed", draft.describe(j))
+        self.assertEqual(draft.outside(draft.check(self.req(), self.lim)), [])
+
+    def test_allow_for_good(self):
+        cfg = self.put("lockenv.cfg", b"agent_max_days = 90\nagent_draft_folders = %s\n" % self.ok.encode(), self.dir)
+        cards = os.path.join(self.dir, "work", "cards")
+        draft.allow(cfg, [cards])
+        draft.allow(cfg, [cards])
+        self.assertEqual(draft.limits_from(cfg)["folders"], [self.ok, cards])
+        self.assertIn("agent_max_days = 90", open(cfg).read())
+        for bad in (self.dir, "/", "/etc"):
+            with self.assertRaises(Refused):
+                draft.allow(cfg, [bad])
 
     def test_size_names_the_file_that_tipped_it(self):
         big = self.put("video.mp4", b"v" * (1024 * 1024))
-        self.refused(self.req(attach=[self.deck, big]), "video.mp4 takes the attachments over 1 MB")
+        self.refused(self.req(attach=[self.deck, big]), "video.mp4 takes the attachments over the mail service's 1 MB limit")
 
     def test_stage_copies_and_hashes(self):
         with tempfile.TemporaryDirectory() as stagedir:
@@ -147,8 +168,11 @@ class DraftTests(unittest.TestCase):
         cfg = os.path.join(self.dir, "cfg")
         with open(cfg, "w") as f:
             f.write("agent_draft_max_mb = 900\nagent_drafts_per_hour = 2\nagent_draft_folders = %s:~/x\n" % self.ok)
-        lim = draft.limits_from(cfg)
-        self.assertEqual(lim["agent_draft_max_mb"], 25)
+        lim = draft.limits_from(cfg, "gmail")
+        self.assertEqual(lim["agent_draft_max_mb"], 25)  # Gmail's own limit; config only lowers it
+        self.assertEqual(draft.limits_from(cfg, "hey")["agent_draft_max_mb"], 900)
+        self.assertIsNone(draft.limits_from("/nonexistent", "hey")["agent_draft_max_mb"])
+        self.assertEqual(draft.limits_from("/nonexistent", "gmail")["agent_draft_max_mb"], 25)
         self.assertEqual(lim["agent_drafts_per_hour"], 2)
         self.assertEqual(lim["folders"][0], self.ok)
 

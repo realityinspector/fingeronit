@@ -156,9 +156,10 @@ bin/fingeronit draft --purpose "Send Pat the deck we discussed on Monday" \
 - **It never sends.** There is no send flag, in the flags or the JSON form, and the desk only ever runs HEY with `--draft`. You send it from HEY yourself.
 - **You see all of it first:** the purpose, To, Cc, Subject, the whole body, and each attachment's name, path, size and hash. Then `y` (Touch ID), `e` (edit the body in `$EDITOR`), or no.
 - **The bytes you see are the bytes attached.** The desk copies each file into a private folder when it shows it, and attaches those copies.
-- **Attachments only come from folders you list** in `agent_draft_folders` in `lockenv.cfg`. It is empty at first, so attachments are off. Symlinks, hidden files, `~/.config`, `~/.ssh`, keychains and this folder are always refused.
+- **New folders are asked about at the desk, not set up in advance.** A file from a folder listed in `agent_draft_folders` (`lockenv.cfg`) attaches as usual. A file anywhere else in your home folder is shown under "Not in a folder you have allowed", and you answer `y` (this draft only) or `a` (save it, and allow that folder from now on; the desk adds it to `lockenv.cfg` after Touch ID). Files outside your home folder, symlinks, hidden files, `~/.config`, `~/.ssh`, keychains and this folder are always refused.
 - **Replies only to threads you already sent the agent.** `--reply-to-thread ID` works only for a thread an approved `ask` returned in the last 30 days.
-- **Limits** (`lockenv.cfg`): 10 recipients, 20,000 characters of body, 10 files, 25 MB of files, 5 drafts an hour. Over the size limit, the refusal names the file that tipped it, so the agent can offer a link.
+- **Limits** (`lockenv.cfg`): 10 recipients, 20,000 characters of body, 10 files, 5 drafts an hour.
+- **Size follows the mail service, not fingeronit.** HEY publishes no attachment limit and sends big files as download links ([HEY](https://www.hey.com/features/big-files/)), so HEY drafts have no size cap. Gmail allows 25 MB per message ([Google](https://support.google.com/mail/answer/6584)). Add `agent_draft_max_mb = N` to `lockenv.cfg` for a lower cap of your own. Over a limit, the refusal names the file that tipped it, so the agent can offer a link.
 - **The agent gets back** the draft id and each attachment's name, size and hash. No mail content.
 
 **Exit codes, for `ask` and `draft`:**

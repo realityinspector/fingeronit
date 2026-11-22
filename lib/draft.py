@@ -10,12 +10,17 @@ human approves are the bytes that are attached), and shows everything.
 Usage (python3 -I draft.py CMD ...):
   from-args ARGS...                agent flags -> request JSON (reads --body-file)
   check CFG                        request JSON on stdin -> checked JSON, or refusal (exit 2)
-  stage CFG SHOWN DRAFTS STAGEDIR  request JSON on stdin -> checked JSON with staged copies
+  stage CFG SHOWN DRAFTS STAGEDIR [PROVIDER]  request JSON on stdin -> checked JSON with staged copies
   describe                         checked JSON on stdin -> what the human reads
   reason CODE                      checked JSON on stdin -> the Touch ID line
   args                             checked JSON on stdin -> provider arguments, one per line
   result HEYJSON                   checked JSON on stdin -> the JSON the agent gets
   setbody FILE CFG                 checked JSON on stdin -> same, with the body from FILE
+  outside                          checked JSON on stdin -> folders the human has not allowed yet
+  allow CFG FOLDER...              add folders to agent_draft_folders in CFG
+
+CFG may be followed by the provider (hey or gmail) wherever it appears; the size
+cap is that provider's own limit.
 """
 import hashlib
 import json
@@ -29,11 +34,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from job import ADDRESS, Refused  # noqa: E402
 
 CEILING = {"agent_draft_max_recipients": 20, "agent_draft_max_body": 100000,
-           "agent_draft_max_files": 20, "agent_draft_max_mb": 25,
-           "agent_drafts_per_hour": 20}
+           "agent_draft_max_files": 20, "agent_drafts_per_hour": 20}
 DEFAULTS = {"agent_draft_max_recipients": 10, "agent_draft_max_body": 20000,
-            "agent_draft_max_files": 10, "agent_draft_max_mb": 25,
-            "agent_drafts_per_hour": 5}
+            "agent_draft_max_files": 10, "agent_drafts_per_hour": 5,
+            "agent_draft_max_mb": None}
+# The size cap is the mail service's own limit, not ours. None: no published limit.
+#   Gmail: 25 MB per message, all files together (support.google.com/mail/answer/6584).
+#   HEY: publishes none; big files go out as download links (hey.com/features/big-files).
+# agent_draft_max_mb in lockenv.cfg can only lower it.
+PROVIDER_MB = {"hey": None, "gmail": 25}
 FIELDS = {"purpose", "to", "cc", "subject", "body", "attach", "reply_to_thread"}
 THREAD = re.compile(r"^[0-9]{1,20}$")
 SHOWN_DAYS = 30
@@ -47,9 +56,11 @@ DENIED_PREFIX = ["/private/tmp/fingeronit-desk.", "/tmp/fingeronit-desk."]
 F_GETPATH = 50  # macOS fcntl: the path of an open file
 
 
-def limits_from(cfg_path):
+def limits_from(cfg_path, provider=None):
     out: dict = dict(DEFAULTS)
     out["folders"] = []
+    out["agent_draft_max_mb"] = PROVIDER_MB.get(provider or "")
+    own_mb = None
     try:
         with open(cfg_path) as f:
             for line in f:
@@ -59,6 +70,8 @@ def limits_from(cfg_path):
                     continue
                 if key in CEILING and val.isdigit():
                     out[key] = max(1, min(int(val), CEILING[key]))
+                elif key == "agent_draft_max_mb" and val.isdigit() and int(val) > 0:
+                    own_mb = int(val)
                 elif key == "agent_draft_folders":
                     for p in val.split(":"):
                         p = p.strip()
@@ -66,6 +79,9 @@ def limits_from(cfg_path):
                             out["folders"].append(os.path.realpath(os.path.expanduser(p)))
     except OSError:
         pass
+    if own_mb is not None:
+        cap = out["agent_draft_max_mb"]
+        out["agent_draft_max_mb"] = own_mb if cap is None else min(own_mb, cap)
     return out
 
 
@@ -157,28 +173,38 @@ def under(path, folder):
     return path == folder or path.startswith(folder.rstrip("/") + "/")
 
 
+def allowable(folder):
+    """A folder the human may allow for good: not /, not home itself, not a denied place."""
+    folder = os.path.realpath(folder)
+    if folder in ("/", HOME, os.path.realpath(HOME)) or not under(folder, os.path.realpath(HOME)):
+        return False
+    return not any(under(folder, os.path.realpath(d)) or under(d, folder) for d in DENIED)
+
+
 def place_ok(real, lim, shown_as):
-    """real is a resolved path. Refuse it unless it sits in an allowed folder."""
+    """real is a resolved path. Refuse never-attached places. Returns None when the
+    file sits in an allowed folder, or else the folder the human must allow."""
     for d in DENIED:
         if under(real, os.path.realpath(d)) or under(real, d):
             raise Refused("%s is in a place that is never attached" % shown_as)
     if any(real.startswith(p) for p in DENIED_PREFIX):
         raise Refused("%s is in a place that is never attached" % shown_as)
     folders = [f for f in lim["folders"] if f not in ("/", HOME)]
-    if not folders:
-        raise Refused("attachments are off: your human has not set agent_draft_folders in "
-                      "lockenv.cfg. Offer a link instead, or ask them to allow a folder.")
-    home = None
     for f in folders:
         if under(real, f):
-            home = f
-            break
-    if home is None:
-        raise Refused("%s is outside the folders attachments may come from (%s)"
-                      % (shown_as, ", ".join(folders)))
+            rel = os.path.relpath(real, f)
+            if any(part.startswith(".") for part in rel.split(os.sep)):
+                raise Refused("%s is a hidden file or inside a hidden folder" % shown_as)
+            return None
+    # Not in an allowed folder: the desk asks the human. Only files in the home
+    # folder, never hidden, never at the top of home.
+    home = os.path.realpath(HOME)
+    if not under(real, home):
+        raise Refused("%s is outside your human's home folder, so it is never attached" % shown_as)
     rel = os.path.relpath(real, home)
     if any(part.startswith(".") for part in rel.split(os.sep)):
         raise Refused("%s is a hidden file or inside a hidden folder" % shown_as)
+    return os.path.dirname(real)
 
 
 def check_attach(paths, lim):
@@ -188,7 +214,8 @@ def check_attach(paths, lim):
         raise Refused("attach is a list of file paths")
     if len(paths) > lim["agent_draft_max_files"]:
         raise Refused("%d attachments at most" % lim["agent_draft_max_files"])
-    out, total, cap = [], 0, lim["agent_draft_max_mb"] * 1024 * 1024
+    mb = lim["agent_draft_max_mb"]
+    out, total, cap = [], 0, (mb * 1024 * 1024 if mb is not None else None)
     for p in paths:
         if not os.path.isabs(p) or "\x00" in p or "\n" in p:
             raise Refused("attachments need full paths (got %r)" % p)
@@ -202,14 +229,17 @@ def check_attach(paths, lim):
         if not stat.S_ISREG(st.st_mode):
             raise Refused("%s is not a regular file" % p)
         real = os.path.realpath(p)
-        place_ok(real, lim, p)
+        ask = place_ok(real, lim, p)
         if real in [a["path"] for a in out]:
             raise Refused("%s is attached twice" % p)
         total += st.st_size
-        if total > cap:
-            raise Refused("%s takes the attachments over %d MB (%.1f MB in all). Send it as a "
-                          "link instead." % (p, lim["agent_draft_max_mb"], total / 1048576.0))
-        out.append({"path": real, "name": os.path.basename(real), "bytes": st.st_size})
+        if cap is not None and total > cap:
+            raise Refused("%s takes the attachments over the mail service's %d MB limit "
+                          "(%.1f MB in all). Send it as a link instead." % (p, mb, total / 1048576.0))
+        item = {"path": real, "name": os.path.basename(real), "bytes": st.st_size}
+        if ask:
+            item["ask_folder"] = ask
+        out.append(item)
     return out
 
 
@@ -276,7 +306,8 @@ def stage(req, lim, shown, drafts, stagedir, now=None):
     if made >= lim["agent_drafts_per_hour"]:
         raise Refused("%d drafts in the last hour already: the limit is %d an hour"
                       % (made, lim["agent_drafts_per_hour"]))
-    total, cap = 0, lim["agent_draft_max_mb"] * 1024 * 1024
+    mb = lim["agent_draft_max_mb"]
+    total, cap = 0, (mb * 1024 * 1024 if mb is not None else None)
     for n, a in enumerate(job["attach"]):
         fd = os.open(a["path"], os.O_RDONLY | os.O_NOFOLLOW)
         try:
@@ -288,7 +319,11 @@ def stage(req, lim, shown, drafts, stagedir, now=None):
                 opened = fcntl.fcntl(fd, F_GETPATH, b"\0" * 1024).split(b"\0", 1)[0].decode()
             except (OSError, ImportError, ValueError):
                 opened = a["path"]
-            place_ok(os.path.realpath(opened), lim, a["path"])
+            ask = place_ok(os.path.realpath(opened), lim, a["path"])
+            if ask:
+                a["ask_folder"] = ask
+            else:
+                a.pop("ask_folder", None)
             folder = os.path.join(stagedir, str(n))
             os.mkdir(folder, 0o700)
             dest = os.path.join(folder, a["name"])
@@ -301,9 +336,9 @@ def stage(req, lim, shown, drafts, stagedir, now=None):
                         break
                     size += len(chunk)
                     total += len(chunk)
-                    if total > cap:
-                        raise Refused("%s takes the attachments over %d MB. Send it as a link instead."
-                                      % (a["path"], lim["agent_draft_max_mb"]))
+                    if cap is not None and total > cap:
+                        raise Refused("%s takes the attachments over the mail service's %d MB "
+                                      "limit. Send it as a link instead." % (a["path"], mb))
                     h.update(chunk)
                     out.write(chunk)
         finally:
@@ -338,6 +373,11 @@ def describe(job):
         for a in job["attach"]:
             short = a.get("sha256", "")[:12] or "not yet hashed"
             lines.append("  %s  %s  sha256 %s\n      %s" % (a["name"], size_text(a["bytes"]), short, a["path"]))
+        asks = outside(job)
+        if asks:
+            lines += ["", "Not in a folder you have allowed for attachments yet:"]
+            lines += ["  " + f for f in asks]
+            lines.append("You can allow it for this draft only, or for good.")
     else:
         lines.append("Attachments: none")
     lines += ["", "This creates a draft. It does not send."]
@@ -352,6 +392,44 @@ def reason(job, code):
     if job["attach"]:
         s += ", %d file%s" % (len(job["attach"]), "" if len(job["attach"]) == 1 else "s")
     return s[:200]
+
+
+def outside(job):
+    seen = []
+    for a in job.get("attach", []):
+        f = a.get("ask_folder")
+        if f and f not in seen:
+            seen.append(f)
+    return seen
+
+
+def allow(cfg_path, folders):
+    """Add folders to agent_draft_folders. The desk calls this only after the
+    human chose to allow them for good, and the draft was saved with Touch ID."""
+    keep = []
+    for f in folders:
+        f = os.path.realpath(f)
+        if not allowable(f) or ":" in f or "\n" in f:
+            raise Refused("%s cannot be allowed for good" % f)
+        keep.append(f)
+    with open(cfg_path) as fh:
+        lines = fh.read().split("\n")
+    found = False
+    for i, line in enumerate(lines):
+        key, sep, val = line.partition("=")
+        if sep and key.strip() == "agent_draft_folders":
+            have = [p.strip() for p in val.split(":") if p.strip()]
+            real = [os.path.realpath(os.path.expanduser(p)) for p in have]
+            have += [f for f in keep if f not in real]
+            lines[i] = "agent_draft_folders = " + ":".join(have)
+            found = True
+    if not found:
+        lines.insert(len(lines) - 1 if lines and lines[-1] == "" else len(lines),
+                     "agent_draft_folders = " + ":".join(keep))
+    tmp = cfg_path + ".new"
+    with open(tmp, "w") as fh:
+        fh.write("\n".join(lines))
+    os.replace(tmp, cfg_path)
 
 
 def provider_args(job):
@@ -403,9 +481,15 @@ def main(argv):
         if cmd == "from-args":
             json.dump(from_args(rest), sys.stdout)
         elif cmd == "check":
-            json.dump(check(read_req(), limits_from(rest[0])), sys.stdout)
+            json.dump(check(read_req(), limits_from(rest[0], rest[1] if len(rest) > 1 else None)), sys.stdout)
         elif cmd == "stage":
-            json.dump(stage(read_req(), limits_from(rest[0]), rest[1], rest[2], rest[3]), sys.stdout)
+            lim = limits_from(rest[0], rest[4] if len(rest) > 4 else None)
+            json.dump(stage(read_req(), lim, rest[1], rest[2], rest[3]), sys.stdout)
+        elif cmd == "outside":
+            for f in outside(json.load(sys.stdin)):
+                print(f)
+        elif cmd == "allow":
+            allow(rest[0], rest[1:])
         elif cmd == "describe":
             print(describe(json.load(sys.stdin)))
         elif cmd == "reason":

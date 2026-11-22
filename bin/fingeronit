@@ -3326,9 +3326,11 @@ fingeronit draft: leave an email in your human's HEY drafts. It never sends.
 --subject   the subject. Leave it out with --reply-to-thread: a reply keeps
             the thread's subject.
 --body-file the body, plain text or Markdown, read from a file.
---attach    a file to attach. Only from folders your human listed in
-            agent_draft_folders (lockenv.cfg). Never a symlink, a hidden file,
-            or anything under ~/.config, ~/.ssh or the fingeronit folder.
+--attach    a file to attach, by full path, from your human's home folder.
+            Files outside the folders they have allowed are fine: the desk
+            asks them to allow the folder, for this draft or for good. Just
+            send the request. Never a symlink, a hidden file, or anything
+            under ~/.config, ~/.ssh or the fingeronit folder.
 --reply-to-thread ID
             make the draft a reply in a thread. Only an ID an approved ask
             sent you in the last 30 days.
@@ -3339,8 +3341,9 @@ attachment's name, path, size and hash, then approves with Touch ID, edits the
 body, or says no. The files attached are copies taken when your human saw them.
 
 Limits (lockenv.cfg): 10 recipients, 20000 characters of body, 10 files,
-25 MB of files in all, 5 drafts an hour. Over the size limit, the refusal names
-the file that tipped it: offer a link to it instead.
+5 drafts an hour. Size: the mail service's own limit. HEY publishes none (it
+sends big files as download links); Gmail's is 25 MB per message. Over a limit,
+the refusal names the file that tipped it: offer a link to it instead.
 
 JSON form: {"purpose": "...", "to": ["a@example.com"], "cc": [],
   "subject": "...", "body": "...", "attach": ["/full/path"], "reply_to_thread": "123"}
@@ -3393,7 +3396,9 @@ cmd_draft() {
   if [[ "$check_only" -eq 1 ]]; then
     printf 'Allowed so far. Your human would see:\n\n'
     printf '%s' "$job" | draft_py describe
-    printf '\nThe desk also checks that a reply thread was sent to you, and the hourly limit.\n'
+    printf '\nThe desk also checks that a reply thread was sent to you, the hourly limit,\n'
+    printf 'and the mail service'"'"'s size limit. If a file is in a folder not yet allowed,\n'
+    printf 'the desk asks your human about it: send the request, do not wait for a setting.\n'
     printf 'Nothing was sent. Run it again without --check to ask.\n'
     return 0
   fi
@@ -3708,7 +3713,7 @@ desk_run_draft() {
 }
 
 desk_take_draft() {
-  local id="$1" waiter="$2" req="$3" job st yn dir stage edit
+  local id="$1" waiter="$2" req="$3" job st yn dir stage edit outside="" prompt always=0
   dir="$(instance_dir "$DESK_NAME")"
   if [[ "$PROVIDER" != hey ]]; then
     desk_reply "$id" 2 '{"ok": false, "refused": "drafts work with a HEY instance only"}'
@@ -3722,7 +3727,7 @@ desk_take_draft() {
   chmod 700 "$DESK_DIR/stage"
   mkdir -m 700 "$stage"
   set +e
-  job="$(printf '%s' "$req" | draft_py stage "$ROOT/lockenv.cfg" "$dir/desk-shown" "$dir/desk-drafts" "$stage")"
+  job="$(printf '%s' "$req" | draft_py stage "$ROOT/lockenv.cfg" "$dir/desk-shown" "$dir/desk-drafts" "$stage" "$PROVIDER")"
   st=$?
   set -e
   if [[ "$st" -eq 0 ]] && keeper_installed && [[ "$(printf '%s' "$job" | "$PYTHON3" -I -c 'import json,sys; print(len(json.load(sys.stdin)["attach"]))')" != 0 ]]; then
@@ -3736,12 +3741,20 @@ desk_take_draft() {
     desk_waiting
     return 0
   fi
+  outside="$(printf '%s' "$job" | draft_py outside)"
+  prompt="Save this draft with Touch ID? [y = yes, e = edit the body, N = no] "
+  [[ -z "$outside" ]] || prompt="Save this draft with Touch ID? [y = yes, a = yes and always allow those folders, e = edit the body, N = no] "
   while true; do
     printf '\n\033[1mAn agent wants to leave a draft:\033[0m\n'
     printf '%s' "$job" | draft_py describe
     printf '\n'
     yn=""
-    ask yn "Save this draft with Touch ID? [y = yes, e = edit the body, N = no] " || yn=""
+    ask yn "$prompt" || yn=""
+    if [[ -n "$outside" && ( "$yn" == a || "$yn" == A ) ]]; then
+      always=1
+      yn=y
+      break
+    fi
     [[ "$yn" == e || "$yn" == E ]] || break
     edit="$DESK_DIR/stage/$id.edit.md"
     printf '%s' "$job" | "$PYTHON3" -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)["body"])' > "$edit"
@@ -3783,6 +3796,17 @@ desk_take_draft() {
   audit "$DESK_NAME" desk drafted "request=$id" "$(printf '%s' "$DESK_DRAFT_OUT" | "$PYTHON3" -I -c 'import json,sys; d = json.load(sys.stdin); print("draft=%s files=%d" % (d["draft_id"], len(d["attachments"])))')" \
     "$(printf '%s' "$job" | draft_py reason -)"
   printf 'Draft saved in HEY. It was not sent.\n'
+  if [[ "$always" -eq 1 ]]; then
+    local -a folders=()
+    while IFS= read -r edit; do [[ -n "$edit" ]] && folders+=("$edit"); done <<< "$outside"
+    if draft_py allow "$ROOT/lockenv.cfg" "${folders[@]}" > /dev/null; then
+      audit "$DESK_NAME" desk draft-folders-allowed "request=$id" "folders=${#folders[@]}"
+      printf 'Agents may attach from these folders from now on (agent_draft_folders in lockenv.cfg):\n'
+      printf '  %s\n' "${folders[@]}"
+    else
+      printf 'Those folders could not be allowed for good; this draft was still saved.\n'
+    fi
+  fi
   DESK_DRAFT_OUT=""
   desk_waiting
 }

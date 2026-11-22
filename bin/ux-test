@@ -1518,6 +1518,8 @@ def drafts(root):
     link = os.path.join(ok, "link.pdf")
     if not os.path.lexists(link):
         os.symlink(deck, link)
+    cards = os.path.join(os.environ["HOME"], "work", "site-cards")
+    os.makedirs(cards, exist_ok=True)
     body = put(os.path.join(home, "body.md"), b"Hi Pat,\n\nThe deck is attached.\n\nSam\n")
     base = ["--purpose", "Send Pat the deck we talked about on Monday", "--to", "pat@example.com",
             "--subject", "The deck", "--body-file", body]
@@ -1529,7 +1531,8 @@ def drafts(root):
         (base + ["--attach", "/etc/hosts"], "never attached"),
         (base + ["--attach", hidden], "hidden"),
         (base + ["--attach", link], "symlink"),
-        (base + ["--attach", deck, "--attach", big], "video.mp4 takes the attachments over 1 MB"),
+        (base + ["--attach", deck, "--attach", big], "video.mp4 takes the attachments over the mail service's 1 MB limit"),
+        (base + ["--attach", "/bin/ls"], "outside your human's home folder"),
         (base[:6] + ["--body-file", "/nonexistent"], "cannot read --body-file"),
     ]:
         code, out, _ = draft_cmd(root, *args)
@@ -1588,6 +1591,20 @@ def drafts(root):
         out, _ = state["p"].communicate(timeout=20)
         must(state["p"].returncode == 5 and b"Touch ID was cancelled" in out, "cancel was not exit 5: %s" % out)
         must(len(open(log).read().splitlines()) == 1, "a cancelled draft still called the mail service")
+        state["card"] = put(os.path.join(cards, "card1.png"), b"CARD")
+        code, out, _ = draft_cmd(root, "--check", *base, "--attach", state["card"])
+        must(code == 0 and "Not in a folder you have allowed" in out and cards in out,
+             "a file outside the allowed folders was not sent on to the desk: %s %s" % (code, out))
+        state["p"] = draft_cmd(root, *base, "--attach", state["card"], wait=False)
+    def asked_folder(root, slice_):
+        must("Not in a folder you have allowed" in slice_ and cards in slice_, "the desk did not name the new folder")
+    def allowed(root, slice_):
+        out, _ = state["p"].communicate(timeout=20)
+        must(state["p"].returncode == 0, "the draft from a newly allowed folder failed: %s" % out)
+        cfg = open(os.path.join(root, "lockenv.cfg")).read()
+        must("agent_draft_folders = %s:%s" % (ok, os.path.realpath(cards)) in cfg, "the folder was not allowed: %s" % cfg)
+        code, out, _ = draft_cmd(root, "--check", *base, "--attach", state["card"])
+        must(code == 0 and "Not in a folder you have allowed" not in out, "an allowed folder still asks")
     steps = [
         {"wait": "Waiting for agent requests", "check": first},
         {"wait": "Refused a draft that broke the rules.", "check": unseen_thread},
@@ -1602,7 +1619,11 @@ def drafts(root):
         {"wait": "Waiting for agent requests", "check": no},
         {"wait": "N = no] ", "send": "y\r"},
         {"wait": "No draft was saved: Touch ID was cancelled."},
-        {"wait": "Waiting for agent requests", "check": cancelled, "send": "q"},
+        {"wait": "Waiting for agent requests", "check": cancelled},
+        {"wait": "a = yes and always allow those folders", "check": asked_folder},
+        {"wait": "N = no] ", "send": "a\r"},
+        {"wait": "Agents may attach from these folders from now on"},
+        {"wait": "Waiting for agent requests", "check": allowed, "send": "q"},
         {"wait": "Desk closed."},
     ]
     code, text = drive(root, ["desk"], steps, 90)
