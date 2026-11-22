@@ -189,6 +189,8 @@ def row(tid, subject, days, with_messages=True, creator=None):
 data = []
 if sys.argv[2] == "news@example.com":
     data = [row(888, "Sent reply", 4), row(889, "Old sent", 40)]
+elif sys.argv[2] == "pat@example.com":
+    data = [row(321, "The deck", 0), row(322, "Unrelated", 0)]
 elif sys.argv[3] == "news@example.com":
     data = [row(111, "Alpha note", 3), row(999, "Mentioned", 6)]
 elif sys.argv[1] == "news@example.com":
@@ -212,7 +214,10 @@ PY2
 fi
 if [[ "${1:-}" == "draft" && "${2:-}" == "list" ]]; then
   case " $* " in *" --all "*) ;; *) printf 'stub: draft list wants --all\n' >&2; exit 2 ;; esac
-  printf '{"ok":true,"data":[{"id":31,"subject":"Reply draft","summary":"SECRET-BODY draft","updated_at":"%s","addressed_contacts":[{"id":42,"email_address":"news@example.com"}]},{"id":32,"subject":"Other draft","updated_at":"%s","addressed_contacts":[{"id":9,"email_address":"someone@example.org"}]}]}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # A saved draft stays listed while var/draft-777-present exists (the sent check).
+  extra=""
+  [[ -f "$(dirname "$0")/../var/draft-777-present" ]] && extra=',{"id":777,"subject":"The deck","summary":"SECRET-BODY","updated_at":"2026-11-21T10:00:00Z","addressed_contacts":[{"id":9,"email_address":"pat@example.com"}]}'
+  printf '{"ok":true,"data":[{"id":31,"subject":"Reply draft","summary":"SECRET-BODY draft","updated_at":"%s","addressed_contacts":[{"id":42,"email_address":"news@example.com"}]},{"id":32,"subject":"Other draft","updated_at":"%s","addressed_contacts":[{"id":9,"email_address":"someone@example.org"}]}%s]}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$extra"
   exit 0
 fi
 if [[ "${1:-}" == "draft" && "${2:-}" == "show" ]]; then
@@ -250,6 +255,15 @@ fi
 if [[ "${1:-}" == "thread" && "${2:-}" == "read" ]]; then
   case " $* " in
     *" --json "*)
+      if [[ "${3:-}" == 321 && -f "$(dirname "$0")/../var/sent-thread" ]]; then
+        python3 -c '
+import json
+from datetime import datetime, timezone
+print(json.dumps({"ok": True, "data": [{"id": 5, "kind": "message", "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+  "creator": {"name": "Me", "email_address": "me@example.com"},
+  "recipients": {"to": [{"name": "Pat", "email_address": "pat@example.com"}], "cc": [], "bcc": []}, "body": "SECRET-SENT-BODY"}]}))'
+        exit 0
+      fi
       python3 -c '
 import json, sys
 t = sys.argv[1]
@@ -1818,6 +1832,121 @@ def desk_gone(root):
     must(p.returncode == 75 and b"desk closed" in out, "agent was not told the desk went: %s %s" % (p.returncode, out))
     must(took < 5, "the agent heard only after %.0fs" % took)
 
+def sentcheck(root):
+    """fingeronit sent: only drafts this tool saved; the human approves with Touch ID and sees
+    the answer; the agent gets a state and a time and no mail."""
+    import json, subprocess
+    ddir = os.environ["FINGERONIT_DESK_DIR"]
+    home = os.path.dirname(ddir)
+    var = os.path.join(root, "var")
+    def sent_cmd(*args, wait=True, stdin=None):
+        p = subprocess.Popen([os.path.join(root, "fingeronit"), "sent", *args],
+                             stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        if not wait:
+            return p
+        out, err = p.communicate(input=stdin.encode() if stdin is not None else None, timeout=30)
+        return p.returncode, out.decode(), err.decode()
+    def flag(name, on):
+        path = os.path.join(var, name)
+        if on:
+            open(path, "w").close()
+        elif os.path.exists(path):
+            os.unlink(path)
+    # Refused before anyone is asked.
+    for args, why in [([], "--draft-id takes"), (["--draft-id", "abc"], "digits"), (["--draft-id", "1", "--to", "a@b.example"], "unknown flag"),
+                      (["--draft-id", "1", "--draft-id", "2"], "once")]:
+        code, out, _ = sent_cmd(*args)
+        must(code == 2 and why in out, "sent was not refused for %r: %s %s" % (args, code, out))
+    code, out, _ = sent_cmd("--json", stdin='{"draft_id": "1", "to": "x@y.example"}')
+    must(code == 2 and "unknown field" in out, "an extra JSON field was allowed: %s" % out)
+    code, out, _ = sent_cmd("--check", "--draft-id", "777")
+    must(code == 0 and "Nothing was asked" in out, "sent --check: %s %s" % (code, out))
+    code, out, _ = sent_cmd("--draft-id", "777")
+    must(code == 75, "sent without a desk: %s %s" % (code, out))
+    body = os.path.join(home, "body.md")
+    with open(body, "w") as f:
+        f.write("Hi Pat,\n\nThe deck is attached.\n\nSam\n")
+    base = ["--purpose", "Send Pat the deck we talked about on Monday", "--to", "pat@example.com",
+            "--subject", "The deck", "--body-file", body]
+    state = {}
+    cases = [  # what the human does to the mail world, and the state the agent must get
+        ("still_draft", lambda: (flag("draft-777-present", True), flag("sent-thread", False))),
+        ("unknown", lambda: (flag("draft-777-present", False), flag("sent-thread", False))),
+        ("sent", lambda: (flag("draft-777-present", False), flag("sent-thread", True))),
+    ]
+    def asked(root, slice_):
+        p = state["p"]
+        out, err = p.communicate(timeout=20)
+        must(p.returncode == 0, "draft exit %s: %s %s" % (p.returncode, out, err))
+        state["p"] = sent_cmd("--draft-id", "999", wait=False)
+    def refused(root, slice_):
+        out, _ = state["p"].communicate(timeout=20)
+        must(state["p"].returncode == 2 and b"not left by an approved fingeronit draft" in out,
+             "a draft fingeronit never saved was checked: %s" % out)
+        state["i"] = 0
+        start_case(root, slice_)
+    def start_case(root, slice_):
+        cases[state["i"]][1]()
+        state["p"] = sent_cmd("--draft-id", "777", wait=False)
+    def shown(root, slice_):
+        for want in ("Draft:    777, to pat@example.com", '"The deck"', "reads no mail text"):
+            must(want in slice_, "the sent check screen lacks %r: %s" % (want, slice_))
+        must(not live_lock(root), "the door opened before approval")
+    def review(root, slice_):
+        want = cases[state["i"]][0]
+        must("draft 777: " + want in slice_, "the human was not shown the state %r: %s" % (want, slice_))
+        for secret in ("SECRET", "stub-draft-body"):
+            must(secret not in slice_.split("This is what would go to the agent:")[-1], "mail content in the review: %s" % slice_)
+        must(not live_lock(root) and not live_cred(root), "the door was open during review")
+    def answered(root, slice_):
+        p = state["p"]
+        out, err = p.communicate(timeout=20)
+        must(p.returncode == 0, "sent exit %s: %s %s" % (p.returncode, out, err))
+        ans = json.loads(out.decode())
+        want = cases[state["i"]][0]
+        must(ans["state"] == want and ans["draft_id"] == "777" and ans["ok"] is True, "wrong answer: %s" % ans)
+        if want == "sent":
+            must(ans["sent_at"] and ans["sent_at"].endswith("Z"), "no time on a sent draft: %s" % ans)
+        else:
+            must(ans["sent_at"] is None, "a time on a draft that was not sent: %s" % ans)
+        must("SECRET" not in out.decode() and "Pat" not in out.decode(), "mail content went to the agent: %s" % out)
+        must(set(ans) == {"ok", "draft_id", "state", "sent_at", "note"}, "unexpected fields: %s" % ans)
+        state["i"] += 1
+        if state["i"] < len(cases):
+            start_case(root, slice_)
+        else:
+            state["p"] = sent_cmd("--draft-id", "777", wait=False)
+    def no(root, slice_):
+        out, _ = state["p"].communicate(timeout=20)
+        must(state["p"].returncode == 3 and b"said no" in out, "a no was not passed on: %s" % out)
+        log = open(os.path.join(root, "var/instances/temp/audit.log")).read()
+        must("sent-check-approved" in log and "sent-check-answered" in log and "sent-check-said-no" in log,
+             "the sent checks were not audited")
+    steps = [
+        {"wait": "Waiting for agent requests", "check": lambda r, s: state.__setitem__("p", draft_cmd(r, *base, wait=False))},
+        {"wait": "N = no] ", "send": "y\r"},
+        {"wait": "Draft saved in HEY. It was not sent."},
+        {"wait": "Waiting for agent requests", "check": asked},
+        {"wait": "Refused a sent check that broke the rules.", "check": refused},
+    ]
+    for _ in cases:
+        steps += [
+            {"wait": "Approve with Touch ID? [y/N] ", "check": shown, "send": "y\r"},
+            {"wait": "Send this to the agent? [y/N] ", "check": review, "send": "y\r"},
+            {"wait": "Sent."},
+            {"wait": "Waiting for agent requests", "check": answered},
+        ]
+    steps += [
+        {"wait": "Approve with Touch ID? [y/N] ", "send": "n\r"},
+        {"wait": "Said no."},
+        {"wait": "Waiting for agent requests", "check": no, "send": "q"},
+        {"wait": "Desk closed."},
+    ]
+    code, text = drive(root, ["desk"], steps, 120)
+    must(code == 0, "desk exit %s" % code)
+    must(not live_lock(root) and seal(root), "the desk left the door open or lost the seal")
+
 def nudge(root):
     """A request waiting at the desk raises a notification with no mail content in it,
     and an agent that times out is told whether the desk ever showed the request."""
@@ -1872,7 +2001,7 @@ if __name__ == "__main__":
      "hangup": hangup, "orphaned": orphaned, "owned-elsewhere": owned_elsewhere,
      "signin-gmail": signin_gmail, "login-cli": login_cli, "gmail-export": gmail_export,
      "gmail-session": gmail_session, "desk": desk, "drafts": drafts, "desk-gone": desk_gone,
-     "local-nl": local_nl, "nudge": nudge}[name](root)
+     "local-nl": local_nl, "nudge": nudge, "sentcheck": sentcheck}[name](root)
 PY
   chmod 700 "$1"
 }
@@ -1989,6 +2118,12 @@ root="$ROOT"
 python3 "$root/drive.py" "$root" signin
 python3 "$root/drive.py" "$root" nudge
 pass "nudges: a waiting request raises a notification with no mail content; a timeout says whether the desk showed it"
+
+make_root
+root="$ROOT"
+python3 "$root/drive.py" "$root" signin
+python3 "$root/drive.py" "$root" sentcheck
+pass "sent: only drafts this tool saved; the human approves and sees the answer; the agent gets a state and a time, no mail"
 
 make_root
 root="$ROOT"

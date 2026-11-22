@@ -193,6 +193,134 @@ class DraftTests(unittest.TestCase):
         self.refused(self.req(body_requested_sha256="0" * 64), "unknown field")
         self.refused(self.req(body_edited=False), "unknown field")
 
+    # ---- was it sent?
+
+    def issued_file(self, draft_id="777", age=3600, reply=False):
+        path = os.path.join(self.dir, "desk-issued")
+        job = {"to": ["pat@acme.example"]}
+        job.update({"reply_to_thread": "55"} if reply else {"subject": "The deck"})
+        draft.issued_note(path, job, draft_id, int(time.time()) - age)
+        return path
+
+    def sent_job(self, **kw):
+        job = {"draft_id": "777", "to": ["pat@acme.example"], "subject": "The deck",
+               "drafted_at": int(time.time()) - 3600}
+        job.update(kw)
+        return job
+
+    def thread_json(self, to, minutes_after_draft=10, job=None):
+        job = job or self.sent_job()
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(job["drafted_at"] + minutes_after_draft * 60))
+        return json.dumps({"ok": True, "data": [
+            {"id": 1, "kind": "message", "created_at": when, "creator": {"email_address": "me@x.example"},
+             "recipients": {"to": [{"email_address": a} for a in to], "cc": [], "bcc": []}, "body": "SECRET"}]})
+
+    def drafts_json(self, ids):
+        return json.dumps({"ok": True, "data": [{"id": i, "subject": "SECRET-SUBJECT"} for i in ids]})
+
+    def test_sent_request_shape(self):
+        self.assertEqual(draft.sent_check({"draft_id": 777}), {"draft_id": "777"})
+        self.assertEqual(draft.sent_from_args(["--draft-id", "12"]), {"draft_id": "12"})
+        for bad in ({"draft_id": "../x"}, {"draft_id": ""}, {"draft_id": "1", "purpose": "x"}, {}, []):
+            with self.assertRaises(Refused):
+                draft.sent_check(bad)
+        for argv in (["--draft-id"], ["--draft-id", "1", "--draft-id", "2"], ["--send"]):
+            with self.assertRaises(Refused):
+                draft.sent_from_args(argv)
+
+    def test_only_drafts_this_tool_saved_in_the_last_30_days(self):
+        lim = draft.sent_limits("/nonexistent")
+        checks = os.path.join(self.dir, "checks")
+        issued = self.issued_file("777")
+        job = draft.sent_stage({"draft_id": "777"}, lim, issued, checks)
+        self.assertEqual((job["to"], job["subject"]), (["pat@acme.example"], "The deck"))
+        for other in ("778", "1"):
+            with self.assertRaises(Refused) as c:
+                draft.sent_stage({"draft_id": other}, lim, issued, checks)
+            self.assertIn("not left by an approved fingeronit draft", str(c.exception))
+        old = self.issued_file("900", age=31 * 86400)
+        with self.assertRaises(Refused):
+            draft.sent_stage({"draft_id": "900"}, lim, old, checks)
+        with self.assertRaises(Refused):
+            draft.sent_stage({"draft_id": "777"}, lim, "/nonexistent", checks)
+
+    def test_sent_checks_are_rate_limited(self):
+        lim = dict(draft.sent_limits("/nonexistent"), agent_sent_checks_per_hour=2)
+        checks, now = os.path.join(self.dir, "checks"), int(time.time())
+        with open(checks, "w") as f:
+            f.write("%d a\n%d b\n%d old\n" % (now - 10, now - 20, now - 7200))
+        with self.assertRaises(Refused) as c:
+            draft.sent_stage({"draft_id": "777"}, lim, self.issued_file(), checks, now)
+        self.assertIn("limit is 2 an hour", str(c.exception))
+        self.assertEqual(draft.sent_limits("/nonexistent")["agent_sent_checks_per_hour"], 20)
+
+    def test_still_draft_needs_no_thread(self):
+        out = draft.sent_answer(self.sent_job(), self.drafts_json([5, 777]), [])
+        self.assertEqual((out["state"], out["sent_at"]), ("still_draft", None))
+
+    def test_gone_with_a_sent_message_is_sent_with_its_time(self):
+        job = self.sent_job()
+        out = draft.sent_answer(job, self.drafts_json([5]), [self.thread_json(["pat@acme.example"], 10)])
+        self.assertEqual(out["state"], "sent")
+        self.assertEqual(out["sent_at"], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(job["drafted_at"] + 600)))
+        self.assertEqual(set(out), {"ok", "draft_id", "state", "sent_at", "note"})
+        self.assertNotIn("SECRET", json.dumps(out))
+
+    def test_gone_without_evidence_is_unknown_never_sent_or_deleted(self):
+        job = self.sent_job()
+        gone = self.drafts_json([5])
+        cases = {
+            "no thread": [],
+            "sent before the draft was saved": [self.thread_json(["pat@acme.example"], -120)],
+            "sent to someone else": [self.thread_json(["lee@acme.example"], 10)],
+            "only one of two recipients": None,
+        }
+        for name, threads in cases.items():
+            if threads is None:
+                j = self.sent_job(to=["pat@acme.example", "lee@acme.example"])
+                out = draft.sent_answer(j, gone, [self.thread_json(["pat@acme.example"], 10, j)])
+            else:
+                out = draft.sent_answer(job, gone, threads)
+            self.assertEqual((out["state"], out["sent_at"]), ("unknown", None), name)
+            self.assertIn("Ask your human", out["note"])
+        # Both recipients present: sent.
+        j = self.sent_job(to=["pat@acme.example", "lee@acme.example"])
+        both = self.thread_json(["lee@acme.example", "pat@acme.example", "x@y.example"], 10, j)
+        self.assertEqual(draft.sent_answer(j, gone, [both])["state"], "sent")
+        for state in (draft.SENT_STATES):
+            self.assertNotEqual(state, "deleted")
+
+    def test_unreadable_drafts_are_unknown(self):
+        for text in ("", "not json", "[]", json.dumps({"ok": False}), json.dumps({"ok": True, "data": "x"})):
+            out = draft.sent_answer(self.sent_job(), text, [self.thread_json(["pat@acme.example"])])
+            self.assertEqual(out["state"], "unknown", text)
+
+    def test_the_search_is_the_drafts_own_subject_and_address(self):
+        job = self.sent_job()
+        args = draft.sent_search_args(job)
+        self.assertEqual(args[:3], ["The deck", "--to", "pat@acme.example"])
+        self.assertEqual(args[3:], ["--date", "last_7_days"])
+        search = json.dumps({"ok": True, "data": [
+            {"topic_id": 11, "subject": "the  DECK"}, {"topic_id": 12, "subject": "Re: The deck"},
+            {"topic_id": 13, "subject": "Other"}, {"topic_id": "../x", "subject": "The deck"}]})
+        self.assertEqual(draft.sent_candidates(job, search), ["11"])
+
+    def test_reply_drafts_are_checked_in_their_thread(self):
+        path = self.issued_file("778", reply=True)
+        job = draft.sent_stage({"draft_id": "778"}, draft.sent_limits("/x"), path, "/nonexistent")
+        self.assertEqual(job["thread"], "55")
+        self.assertNotIn("subject", job)
+        self.assertIn("a reply in thread 55", draft.sent_describe(job))
+        self.assertIn("reads no mail text", draft.sent_describe(job))
+
+    def test_the_agent_names_nothing_but_the_draft_id(self):
+        # The recipients, subject and thread come from fingeronit's own record, so a
+        # request cannot point the desk's lookup at anything else.
+        with self.assertRaises(Refused):
+            draft.sent_check({"draft_id": "777", "to": "x@y.example"})
+        with self.assertRaises(Refused):
+            draft.sent_check({"draft_id": "777", "subject": "anything"})
+
     def test_describe_shows_everything(self):
         with tempfile.TemporaryDirectory() as s:
             j = draft.stage(self.req(body="line\n" * 3000), self.lim, "/x", "/x", s)

@@ -18,6 +18,14 @@ Usage (python3 -I draft.py CMD ...):
   setbody FILE CFG                 checked JSON on stdin -> same, with the body from FILE
   outside                          checked JSON on stdin -> folders the human has not allowed yet
   allow CFG FOLDER...              add folders to agent_draft_folders in CFG
+  issued FILE DRAFTID              checked JSON on stdin -> remember a draft this tool saved (30 days)
+  sent-from-args ARGS...           fingeronit sent flags -> request JSON
+  sent-check                       request JSON on stdin -> checked JSON, or refusal (exit 2)
+  sent-stage CFG ISSUED CHECKS     the desk's check: this tool saved it, and the hourly cap
+  sent-describe | sent-reason CODE | sent-search-args   for the human and the provider
+  sent-listed DRAFTLIST            job on stdin -> present, absent or unreadable
+  sent-candidates SEARCHJSON       job on stdin -> thread ids worth reading
+  sent-answer DRAFTLIST THREAD...  job on stdin -> the JSON the agent gets (a state and a time)
 
 CFG may be followed by the provider (hey or gmail) wherever it appears; the size
 cap is that provider's own limit.
@@ -482,6 +490,231 @@ def result(job, hey_text):
     return out
 
 
+# ---------------------------------------------------------------- was it sent?
+#
+# An agent may ask, once your human approves it with Touch ID, whether a draft
+# THIS TOOL SAVED was later sent. It learns one word and a time, never content.
+#
+# What HEY can tell us, and how far it is trusted:
+#   - A draft still in `draft list --all` is certainly still a draft.
+#   - A draft that has left the list was sent, discarded, or edited into a new
+#     draft id. HEY does not say which. So "gone" alone is never "sent".
+#   - "sent" needs a message as well: one in the thread (a reply's thread, or a
+#     thread whose subject is the draft's subject and that was sent to the draft's
+#     To address) created after the draft was saved, addressed to every To
+#     address the draft had. Only then is it "sent", with that message's time.
+#   - Anything else is "unknown". "deleted" is never claimed: HEY gives no
+#     signal that tells a discarded draft from one sent somewhere fingeronit
+#     cannot see.
+# The answer is read from HEY's JSON by lib/thread.py's own field names
+# (recipients.to[].email_address, created_at); if HEY changes them the answer
+# becomes "unknown", never a guess.
+
+ISSUED_DAYS = 30
+SENT_STATES = ("sent", "still_draft", "unknown")
+DRAFT_ID = re.compile(r"^[0-9]{1,20}$")
+SENT_CEILING = {"agent_sent_checks_per_hour": 60}
+SENT_DEFAULTS = {"agent_sent_checks_per_hour": 20}
+
+
+def sent_limits(cfg_path):
+    out = dict(SENT_DEFAULTS)
+    for line in cfg_lines(cfg_path):
+        key, sep, val = line.partition("=")
+        key, val = key.strip(), val.strip()
+        if sep and key in SENT_CEILING and val.isdigit():
+            out[key] = max(1, min(int(val), SENT_CEILING[key]))
+    return out
+
+
+def sent_from_args(argv):
+    req, i = {}, 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--draft-id":
+            if "draft_id" in req:
+                raise Refused("give --draft-id once")
+            if i + 1 >= len(argv):
+                raise Refused("--draft-id needs a value")
+            i += 1
+            req["draft_id"] = argv[i]
+        else:
+            raise Refused("unknown flag %r (fingeronit sent --help lists them)" % a)
+        i += 1
+    return req
+
+
+def sent_check(req):
+    """The agent side's check: the shape only. The desk also checks that this tool saved the draft."""
+    if not isinstance(req, dict):
+        raise Refused("a sent request is an object with draft_id")
+    extra = set(req) - {"draft_id"}
+    if extra:
+        raise Refused("unknown field %s (a sent request names only draft_id)" % ", ".join(sorted(extra)))
+    did = req.get("draft_id")
+    if isinstance(did, int) and not isinstance(did, bool):
+        did = str(did)
+    if not isinstance(did, str) or not DRAFT_ID.match(did.strip()):
+        raise Refused("--draft-id takes the draft id fingeronit draft gave you (digits)")
+    return {"draft_id": did.strip()}
+
+
+def issued_note(path, job, draft_id, now=None):
+    """Remember a draft this tool saved: enough to ask HEY about it later, kept
+    ISSUED_DAYS days like the thread ids an ask returned."""
+    rec = {"t": int(now if now is not None else time.time()), "draft_id": str(draft_id), "to": job["to"]}
+    if "reply_to_thread" in job:
+        rec["thread"] = job["reply_to_thread"]
+    else:
+        rec["subject"] = job["subject"]
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+def issued_find(path, draft_id, now):
+    found = None
+    try:
+        with open(path) as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(rec, dict) and rec.get("draft_id") == draft_id
+                        and isinstance(rec.get("t"), int) and now - rec["t"] < ISSUED_DAYS * 86400):
+                    found = rec
+    except OSError:
+        pass
+    return found
+
+
+def sent_stage(req, lim, issued_path, checks_path, now=None):
+    """The desk's check: the shape, that this tool saved the draft in the last 30
+    days, and the hourly cap on these checks."""
+    now = int(now if now is not None else time.time())
+    did = sent_check(req)["draft_id"]
+    rec = issued_find(issued_path, did, now)
+    if rec is None:
+        raise Refused("draft %s was not left by an approved fingeronit draft in the last %d days"
+                      % (did, ISSUED_DAYS))
+    made = len(recent(checks_path, 3600, now))
+    if made >= lim["agent_sent_checks_per_hour"]:
+        raise Refused("%d sent checks in the last hour already: the limit is %d an hour"
+                      % (made, lim["agent_sent_checks_per_hour"]))
+    job = {"draft_id": did, "to": list(rec["to"]), "drafted_at": rec["t"]}
+    for key in ("subject", "thread"):
+        if key in rec:
+            job[key] = rec[key]
+    return job
+
+
+def sent_describe(job):
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(job["drafted_at"]))
+    what = ("a reply in thread %s" % job["thread"]) if "thread" in job else '"%s"' % job["subject"]
+    return "\n".join([
+        "Draft:    %s, to %s, %s" % (job["draft_id"], ", ".join(job["to"]), what),
+        "Saved:    %s" % when,
+        "",
+        "It will learn only whether that draft was sent (and when), is still a draft,",
+        "or cannot be told. It reads no mail text. This opens your login once, to look",
+        "at your drafts and at the one thread the draft belongs to."])
+
+
+def sent_reason(job, code):
+    return "[%s] agent asks: was draft %s sent?" % (code, job["draft_id"])
+
+
+def drafts_present(job, listing):
+    """present, absent, or unreadable, from `draft list --all --json`."""
+    try:
+        data = json.loads(listing)
+    except ValueError:
+        return "unreadable"
+    if not isinstance(data, dict) or data.get("ok") is False:
+        return "unreadable"
+    rows = data.get("data")
+    if not isinstance(rows, list):
+        return "unreadable"
+    ids = [str(r.get("id")) for r in rows if isinstance(r, dict)]
+    return "present" if job["draft_id"] in ids else "absent"
+
+
+def sent_search_args(job, now=None):
+    """The one search that finds the thread a new draft's send would be in: its
+    subject, to its first To address, in the window since it was saved."""
+    from job import bucket
+    now = int(now if now is not None else time.time())
+    days = max(1, -(-(now - job["drafted_at"]) // 86400))
+    out = [job["subject"], "--to", job["to"][0]]
+    b = bucket(days)
+    if b:
+        out += ["--date", b]
+    return out
+
+
+def sent_candidates(job, search_text, cap=3):
+    """Thread ids from that search whose subject is the draft's own."""
+    from job import blobs_of
+    want = " ".join(job["subject"].lower().split())
+    ids = []
+    for blob in blobs_of(search_text):
+        data = blob.get("data") if isinstance(blob, dict) else None
+        for row in data if isinstance(data, list) else []:
+            if not isinstance(row, dict):
+                continue
+            subj = " ".join(str(row.get("subject") or "").lower().split())
+            tid = str(row.get("topic_id") or "")
+            if subj == want and re.match(r"^[A-Za-z0-9_-]{1,64}$", tid) and tid not in ids:
+                ids.append(tid)
+    return ids[:cap]
+
+
+def sent_evidence(job, thread_texts):
+    """The earliest message in these threads sent to every To address after the
+    draft was saved, as a UTC time; None if there is none."""
+    from job import blobs_of, stamp_of
+    from datetime import datetime, timezone
+    want = set(a.lower() for a in job["to"])
+    best = None
+    for text in thread_texts:
+        for blob in blobs_of(text):
+            rows = blob.get("data") if isinstance(blob, dict) else None
+            for m in rows if isinstance(rows, list) else []:
+                if not isinstance(m, dict) or m.get("kind", "message") != "message":
+                    continue
+                when = stamp_of(m.get("created_at"))
+                rec = m.get("recipients")
+                to = rec.get("to") if isinstance(rec, dict) else None
+                if when is None or not isinstance(to, list):
+                    continue
+                if when.timestamp() < job["drafted_at"] - 60:
+                    continue
+                got = set(str(r.get("email_address") or "").lower() for r in to if isinstance(r, dict))
+                if want <= got and (best is None or when < best):
+                    best = when
+    return best.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if best else None
+
+
+def sent_answer(job, listing, thread_texts):
+    """The JSON the agent gets. Only a state and a time."""
+    out = {"ok": True, "draft_id": job["draft_id"], "state": "unknown", "sent_at": None}
+    seen = drafts_present(job, listing)
+    if seen == "present":
+        out["state"] = "still_draft"
+        out["note"] = "The draft is still in your human's HEY drafts."
+    elif seen == "absent":
+        at = sent_evidence(job, thread_texts)
+        if at:
+            out.update(state="sent", sent_at=at, note="A message to the draft's recipients was sent after it was saved.")
+        else:
+            out["note"] = ("The draft is no longer in HEY drafts and no sent message could be found for it: "
+                           "it may have been sent or discarded. Ask your human.")
+    else:
+        out["note"] = "HEY's drafts could not be read. Ask again later."
+    return out
+
+
 # ---------------------------------------------------------------- command line
 
 def read_req():
@@ -520,6 +753,40 @@ def main(argv):
         elif cmd == "result":
             with open(rest[0]) as f:
                 json.dump(result(json.load(sys.stdin), f.read()), sys.stdout)
+        elif cmd == "sent-from-args":
+            json.dump(sent_from_args(rest), sys.stdout)
+        elif cmd == "sent-check":
+            json.dump(sent_check(read_req()), sys.stdout)
+        elif cmd == "sent-stage":  # CFG ISSUED CHECKS
+            json.dump(sent_stage(read_req(), sent_limits(rest[0]), rest[1], rest[2]), sys.stdout)
+        elif cmd == "sent-describe":
+            print(sent_describe(json.load(sys.stdin)))
+        elif cmd == "sent-reason":
+            print(sent_reason(json.load(sys.stdin), rest[0]))
+        elif cmd == "sent-search-args":
+            for a in sent_search_args(json.load(sys.stdin)):
+                sys.stdout.write(a + "\0")
+        elif cmd == "sent-listed":  # DRAFTLIST
+            with open(rest[0]) as f:
+                print(drafts_present(json.load(sys.stdin), f.read()))
+        elif cmd == "sent-candidates":  # SEARCHJSON
+            with open(rest[0]) as f:
+                for tid in sent_candidates(json.load(sys.stdin), f.read()):
+                    print(tid)
+        elif cmd == "sent-answer":  # DRAFTLIST THREADJSON...
+            texts = []
+            for p in rest[1:]:
+                with open(p) as f:
+                    texts.append(f.read())
+            with open(rest[0]) as f:
+                json.dump(sent_answer(json.load(sys.stdin), f.read(), texts), sys.stdout)
+        elif cmd == "sent-show":  # the answer JSON on stdin -> what the human reads
+            ans = json.load(sys.stdin)
+            print("  draft %s: %s%s\n  %s" % (ans["draft_id"], ans["state"],
+                                              ", sent_at %s" % ans["sent_at"] if ans.get("sent_at") else "",
+                                              ans.get("note", "")))
+        elif cmd == "issued":  # FILE DRAFTID, job on stdin
+            issued_note(rest[0], json.load(sys.stdin), rest[1])
         elif cmd == "setbody":
             job = json.load(sys.stdin)
             with open(rest[0], encoding="utf-8") as f:

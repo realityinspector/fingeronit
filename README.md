@@ -89,6 +89,7 @@ Through the keeper, `gmail` may do only: `search`, `thread read`, `attachment li
 | `fingeronit desk [NAME]` | Lets agents ask. You approve each request with Touch ID, then choose whether its results go to the agent. |
 | `fingeronit ask ...` | For agents: one narrow lookup, waiting on your approval. `--help` lists the rules. |
 | `fingeronit draft ...` | For agents: one HEY draft, with attachments, waiting on your approval. It never sends. |
+| `fingeronit sent --draft-id ID` | For agents: was a draft fingeronit saved later sent? Waits on your approval; returns a state and a time, no mail. |
 | `fingeronit seal-live` | Puts a crashed session's login back in the seal. |
 | `fingeronit clean` | Shreds scratch that an abandoned session left behind. This also happens on its own at start. |
 | `fingeronit clean-old` | HEY only: removes an older HEY CLI login (`~/.config/hey-cli` and the keychain item `hey`) after you type REMOVE. |
@@ -186,7 +187,18 @@ bin/fingeronit draft --purpose "Send Pat the deck we discussed on Monday" \
 - **The agent gets back** the draft id and each attachment's name, size and hash. No mail content.
 - **It is told whether you edited the body.** `"body_edited": true|false` says if you changed the body (`e`) before saving, and `"body_requested_sha256"` is the hash of the body the agent proposed, so it can record which text that was. If you edited it, the agent learns only that: not what you wrote, and not a hash of it (a hash of text you typed would let an agent test guesses at it). Putting the text back as it was counts as not edited.
 
-**Exit codes, for `ask` and `draft`:**
+**Learn whether a draft was sent (HEY only).** An agent that left a draft can ask whether it was later sent, without reading any mail:
+
+```sh
+bin/fingeronit sent --draft-id 777
+```
+
+- **It goes through the same desk.** You see the draft (id, recipients, subject, when saved), approve with Touch ID, then see the answer before the agent does. The door opens once, lists your drafts, and (only if the draft has left them) reads the one thread the draft belongs to.
+- **Only drafts fingeronit saved.** The desk remembers each draft id it saved for 30 days (`desk-issued`, next to the seal's other records, like the thread ids an `ask` returned). Any other id is refused. The agent names nothing but the id: the recipients, subject and thread come from that record, so a request cannot point the lookup anywhere else. Limit: 20 checks an hour (`agent_sent_checks_per_hour`, 60 at most).
+- **The answer:** `{"ok": true, "draft_id": "777", "state": "sent" | "still_draft" | "unknown", "sent_at": "2026-11-21T14:03:00Z" | null, "note": "..."}`. Nothing else.
+- **How far HEY is trusted.** A draft still in HEY's drafts is `still_draft`. A draft that has left them might have been sent, discarded, or turned into another draft, and HEY does not say which, so "gone" alone is never "sent". It is `sent` only when the draft is gone and a message in the draft's thread (a reply's thread, or the thread with the draft's subject sent to its address) was created after the draft was saved and is addressed to every address the draft had: `sent_at` is that message's time. Anything else is `unknown`. There is no `deleted`: HEY has no signal that tells a discarded draft from one sent somewhere fingeronit cannot see. The known gap: a draft you discard, followed by a different message you send to the same person in the same thread, reads as `sent`.
+
+**Exit codes, for `ask`, `draft` and `sent`:**
 
 | Code | Meaning |
 | --- | --- |
@@ -244,7 +256,7 @@ If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AG
 
 - **To get mail,** run `bin/fingeronit ask` (see [Let an agent use it](#let-an-agent-use-it)). Your human approves each request at their desk. Do not ask for more than the task needs.
 - **To leave an email for your human to send,** run `bin/fingeronit draft`. It never sends.
-- **You may also run** `bin/build`, `bin/fingeronit doctor`, `status`, `version`, `help`, and `ask`/`draft` with `--help` or `--check`.
+- **You may also run** `bin/build`, `bin/fingeronit doctor`, `status`, `version`, `help`, and `ask`/`draft`/`sent` with `--help` or `--check`. (`sent` asks whether a draft you left was sent; see above.)
 - **Do not** run any other `fingeronit` command, or `hey`, `gmail`, `finger-touch`, `finger-seal`, `lib/providers/gmail.py`, or anything in `libexec/`.
 - **Do not** read `var/`, audit logs, sealed files, `~/fingeronit-export`, `~/.config/hey-cli`, or `~/.config/fingeronit-gmail`.
 - **Do not** search or list the user's email any other way, and do not try to widen a request that was refused or said no to.

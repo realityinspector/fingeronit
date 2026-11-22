@@ -937,6 +937,7 @@ password), and nowhere else. Each instance is one provider.
                                    the command and say yes first.
   fingeronit ask --help                for agents: how to ask for one narrow lookup
   fingeronit draft --help              for agents: how to leave a draft (it never sends)
+  fingeronit sent --help               for agents: how to ask whether a draft they left was sent
   fingeronit seal-live                 put a crashed session back in the seal
   fingeronit destroy [name]            delete that instance and its key
   fingeronit destroy --all             delete every instance, the key, and the binary
@@ -3470,6 +3471,83 @@ cmd_draft() {
   desk_send draft "$req" "$wait"
 }
 
+cmd_sent_help() {
+  cat << 'EOF'
+fingeronit sent: for agents. Ask whether a draft you left was sent.
+
+  fingeronit sent --draft-id ID [--check] [--wait SECONDS]
+  fingeronit sent --json < request.json      ({"draft_id": "777"})
+
+ID is the draft_id fingeronit draft gave you, for a draft saved in the last 30
+days. Anything else is refused. Your human approves each check with Touch ID at
+the desk and sees the answer before you do, like an ask. You read no mail.
+
+Answer: {"ok": true, "draft_id": "777", "state": "sent" | "still_draft" | "unknown",
+  "sent_at": "2026-11-21T14:03:00Z" or null, "note": "..."}
+
+  still_draft  the draft is still in your human's HEY drafts.
+  sent         the draft is gone and a message to its recipients was sent after
+               it was saved; sent_at is that message's time.
+  unknown      the draft is gone but no sent message could be found (it may have
+               been sent, or discarded: HEY does not say), or HEY could not be
+               read. Do not record it as sent. Ask your human.
+There is no "deleted": HEY gives no signal that tells a discarded draft from one
+sent from somewhere fingeronit cannot see.
+
+Limits: 20 checks an hour (agent_sent_checks_per_hour in lockenv.cfg, 60 at most).
+Exit codes: 0 answered, 2 refused, 3 your human said no or kept the answer, 4 the
+mail service failed, 5 Touch ID was cancelled, 75 no desk is open, 124 timed out
+(the JSON says "desk_saw_it").
+EOF
+}
+
+cmd_sent() {
+  local wait=600 check_only=0 from_json=0 req job st=0
+  local -a rest=()
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      -h|--help) cmd_sent_help; return 0 ;;
+      --wait)
+        [[ "${2:-}" =~ ^[0-9]{1,4}$ && "$2" -ge 1 && "$2" -le 3600 ]] || { ask_out "--wait takes 1 to 3600 seconds" 2; return; }
+        wait="$2"
+        shift 2
+        ;;
+      --check) check_only=1; shift ;;
+      --json) from_json=1; shift ;;
+      *) rest+=("$1"); shift ;;
+    esac
+  done
+  [[ -f "$DRAFT_PY" ]] || { ask_out "lib/draft.py is missing" 4; return; }
+  set +e
+  if [[ "$from_json" -eq 1 ]]; then
+    [[ "${#rest[@]}" -eq 0 ]] || { set -e; ask_out "--json reads the whole request from stdin; give no other flags" 2; return; }
+    req="$(head -c 2000)"
+  else
+    req="$(draft_py sent-from-args ${rest[@]+"${rest[@]}"})"
+    st=$?
+    if [[ "$st" -ne 0 ]]; then
+      set -e
+      printf '%s\n' "$req"
+      return 2
+    fi
+  fi
+  job="$(printf '%s' "$req" | draft_py sent-check)"
+  st=$?
+  set -e
+  if [[ "$st" -ne 0 ]]; then
+    printf '%s\n' "$job"
+    return 2
+  fi
+  req="$job"
+  if [[ "$check_only" -eq 1 ]]; then
+    printf 'Allowed so far. Your human would be asked whether draft %s was sent.\n' "$(printf '%s' "$job" | json_get draft_id)"
+    printf 'The desk also checks that fingeronit saved that draft in the last 30 days, and the hourly limit.\n'
+    printf 'Nothing was asked. Run it again without --check to ask.\n'
+    return 0
+  fi
+  desk_send sent "$req" "$wait"
+}
+
 DESK_ON=0
 DESK_BEAT_PID=""
 DESK_NUDGE_PID=""
@@ -3686,9 +3764,13 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
     return 0
   fi
   req="$(printf '%s' "$raw" | "$PYTHON3" -I -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("job")))' 2> /dev/null || printf 'null')"
-  kind="$(printf '%s' "$raw" | "$PYTHON3" -I -c 'import json,sys; k = json.load(sys.stdin).get("kind", "ask"); print(k if k in ("ask", "draft") else "")' 2> /dev/null || true)"
+  kind="$(printf '%s' "$raw" | "$PYTHON3" -I -c 'import json,sys; k = json.load(sys.stdin).get("kind", "ask"); print(k if k in ("ask", "draft", "sent") else "")' 2> /dev/null || true)"
   if [[ "$kind" == draft ]]; then
     desk_take_draft "$id" "$waiter" "$req"
+    return 0
+  fi
+  if [[ "$kind" == sent ]]; then
+    desk_take_sent "$id" "$waiter" "$req"
     return 0
   fi
   if [[ "$kind" != ask ]]; then
@@ -3875,6 +3957,8 @@ desk_take_draft() {
   desk_reply "$id" 0 "$DESK_DRAFT_OUT"
   printf '%s %s\n' "$(date +%s)" "$id" >> "$dir/desk-drafts"
   chmod 600 "$dir/desk-drafts"
+  # So the agent may later ask whether this draft was sent (fingeronit sent), for 30 days.
+  printf '%s' "$job" | draft_py issued "$dir/desk-issued" "$(printf '%s' "$DESK_DRAFT_OUT" | json_get draft_id)" 2> /dev/null || true
   audit "$DESK_NAME" desk drafted "request=$id" "$(printf '%s' "$DESK_DRAFT_OUT" | "$PYTHON3" -I -c 'import json,sys; d = json.load(sys.stdin); print("draft=%s files=%d edited=%s" % (d["draft_id"], len(d["attachments"]), d.get("body_edited", "?")))')" \
     "$(printf '%s' "$job" | draft_py reason -)"
   printf 'Draft saved in HEY. It was not sent.\n'
@@ -3890,6 +3974,135 @@ desk_take_draft() {
     fi
   fi
   DESK_DRAFT_OUT=""
+  desk_waiting
+}
+
+# Was a draft this tool saved later sent? Opens the door once, lists the drafts,
+# and, if the draft has left them, reads the one thread it belongs to. What
+# comes back is a state and a time (lib/draft.py explains how far HEY is trusted).
+DESK_SENT_OUT=""
+desk_run_sent() {
+  local name="$1" job="$2" work reason st tid a i=0 listed thread
+  local -a sargs=() ids=() tfiles=()
+  DESK_SENT_OUT=""
+  work="$LIVE/desk"
+  acquire "$name" || return 4
+  mkdir -p "$work"
+  chmod 700 "$work"
+  touch_code_new
+  reason="$(printf '%s' "$job" | draft_py sent-reason "$TOUCH_CODE")"
+  set +e
+  open_sealed "$name" "$reason"
+  st=$?
+  set -e
+  if [[ "$st" -ne 0 ]]; then
+    shred_path "$work"
+    close_door || exit 1
+    printf 'fingeronit: the door stayed shut.\n' >&2
+    [[ "$st" -eq 77 ]] && return 5
+    return 4
+  fi
+  set +e
+  desk_try "$work/drafts.json" mail draft list --all --json
+  st=$?
+  if [[ "$st" -eq 0 ]]; then
+    listed="$(printf '%s' "$job" | draft_py sent-listed "$work/drafts.json")"
+    if [[ "$listed" == absent ]]; then
+      thread="$(printf '%s' "$job" | json_get thread)"
+      if [[ -n "$thread" ]]; then
+        ids=("$thread")
+      else
+        while IFS= read -r -d '' a; do
+          sargs+=("$a")
+        done < <(printf '%s' "$job" | draft_py sent-search-args)
+        if desk_try "$work/search.json" mail search "${sargs[@]}" --json; then
+          while IFS= read -r tid; do
+            [[ -n "$tid" ]] && ids+=("$tid")
+          done < <(printf '%s' "$job" | draft_py sent-candidates "$work/search.json")
+        fi
+      fi
+      for tid in ${ids[@]+"${ids[@]}"}; do
+        [[ "$tid" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || continue
+        if desk_try "$work/t$i.json" mail thread read "$tid" --json; then
+          tfiles+=("$work/t$i.json")
+        fi
+        i=$((i + 1))
+      done
+    fi
+    DESK_SENT_OUT="$(printf '%s' "$job" | draft_py sent-answer "$work/drafts.json" ${tfiles[@]+"${tfiles[@]}"})" || DESK_SENT_OUT=""
+  fi
+  set -e
+  shred_path "$work"
+  close_door || exit 1
+  printf 'The door is shut again.\n'
+  [[ -n "$DESK_SENT_OUT" ]] || return 4
+}
+
+desk_take_sent() {
+  local id="$1" waiter="$2" req="$3" job st yn dir
+  dir="$(instance_dir "$DESK_NAME")"
+  if [[ "$PROVIDER" != hey ]]; then
+    desk_reply "$id" 2 '{"ok": false, "refused": "drafts, and so sent checks, work with a HEY instance only"}'
+    printf '\nRefused a sent check: this desk is for %s, and drafts are HEY only.\n' "$(provider_title)"
+    desk_waiting
+    return 0
+  fi
+  set +e
+  job="$(printf '%s' "$req" | draft_py sent-stage "$ROOT/lockenv.cfg" "$dir/desk-issued" "$dir/desk-sent-checks")"
+  st=$?
+  set -e
+  if [[ "$st" -ne 0 ]]; then
+    desk_reply "$id" 2 "$job"
+    printf '\nRefused a sent check that broke the rules. The agent was told why.\n'
+    desk_waiting
+    return 0
+  fi
+  "$PYTHON3" -I "$NUDGE_PY" seen "$DESK_DIR" "$id" 2> /dev/null || true
+  printf '\n\033[1mAn agent asks whether a draft it left was sent:\033[0m\n'
+  printf '%s' "$job" | draft_py sent-describe
+  printf '\n'
+  yn=""
+  ask yn "Approve with Touch ID? [y/N] " || yn=""
+  if [[ "$yn" != y && "$yn" != Y && "$yn" != yes ]]; then
+    desk_reply "$id" 3 '{"ok": false, "error": "your human said no"}'
+    audit "$DESK_NAME" desk sent-check-said-no "request=$id"
+    printf 'Said no. The agent was told.\n'
+    desk_waiting
+    return 0
+  fi
+  audit "$DESK_NAME" desk sent-check-approved "request=$id" "$(printf '%s' "$job" | draft_py sent-reason -)"
+  while true; do
+    st=0
+    desk_run_sent "$DESK_NAME" "$job" || st=$?
+    [[ "$st" -eq 0 ]] && break
+    yn=""
+    if kill -0 "$waiter" 2> /dev/null; then
+      ask yn "$(printf 'That did not run: %s. Try again? [y/N] ' "$(desk_failed_text "$st")")" || yn=""
+    fi
+    if [[ "$yn" != y && "$yn" != Y && "$yn" != yes ]]; then
+      desk_reply "$id" "$st" "$(printf '{"ok": false, "error": "the check did not run: %s"}' "$(desk_failed_text "$st")")"
+      desk_waiting
+      return 0
+    fi
+    audit "$DESK_NAME" desk retried
+  done
+  printf '%s %s\n' "$(date +%s)" "$id" >> "$dir/desk-sent-checks"
+  chmod 600 "$dir/desk-sent-checks"
+  printf '\n\033[1mThis is what would go to the agent:\033[0m\n'
+  printf '%s' "$DESK_SENT_OUT" | draft_py sent-show
+  printf '\n'
+  yn=""
+  ask yn "Send this to the agent? [y/N] " || yn=""
+  if [[ "$yn" == y || "$yn" == Y || "$yn" == yes ]]; then
+    desk_reply "$id" 0 "$DESK_SENT_OUT"
+    audit "$DESK_NAME" desk sent-check-answered "request=$id" "state=$(printf '%s' "$DESK_SENT_OUT" | json_get state)"
+    printf 'Sent.\n'
+  else
+    desk_reply "$id" 3 '{"ok": false, "error": "your human looked at the answer and kept it"}'
+    audit "$DESK_NAME" desk sent-check-withheld "request=$id"
+    printf 'Kept. The agent got nothing.\n'
+  fi
+  DESK_SENT_OUT=""
   desk_waiting
 }
 
@@ -4221,6 +4434,7 @@ main() {
     login) cmd_login "$@" ;;
     ask) cmd_ask "$@" ;;
     draft) cmd_draft "$@" ;;
+    sent) cmd_sent "$@" ;;
     find) cmd_find "$@" ;;
     nl) cmd_nl "$@" ;;
     desk) cmd_desk "${1:-$DEFAULT_NAME}" ;;
