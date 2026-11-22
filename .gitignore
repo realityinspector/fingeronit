@@ -6,3 +6,4 @@ var/
 *.new
 __pycache__/
 *.pyc
+lockenv.local.cfg

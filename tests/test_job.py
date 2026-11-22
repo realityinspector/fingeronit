@@ -36,6 +36,17 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(lk["max"], 3)
         self.assertEqual(lk["want"], "list")
 
+    def test_clean_is_the_default(self):
+        self.assertTrue(job.check(req(), LIM)["clean"])
+        r = dict(req(), clean=False)
+        self.assertFalse(job.check(r, LIM)["clean"])
+        self.refused(dict(req(), clean="yes"), "true or false")
+        base = ["--purpose", PURPOSE, "--from", "billing@acme.example", "--about", "invoice", "--days", "30"]
+        self.assertFalse(job.from_args(base + ["--full"])["clean"])
+        self.assertNotIn("clean", job.from_args(base))
+        with self.assertRaises(job.Refused):
+            job.from_args(base + ["--full", "--clean"])
+
     def test_address_is_one_full_address(self):
         for bad in ["acme.example", "*@acme.example", "@acme.example", "a@b", "a b@c.d",
                     "a@b.c,d@e.f", "from:a@b.c"]:

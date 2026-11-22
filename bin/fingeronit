@@ -42,7 +42,7 @@ EXPORT_DAYS=""
 EXPORT_KIND=""
 EXPORT_DEST=""
 EXPORT_OPEN=0
-EXPORT_CLEAN=0
+EXPORT_CLEAN=1
 CLEAN_LIVE=0
 IN_MENU=0
 PICKER_STTY=""
@@ -917,7 +917,7 @@ password), and nowhere else. Each instance is one provider.
   fingeronit doctor [name]             check each provider's command, its flags, and tools.
                                    Never unlocks. Run it after HEY or gmail.py changes.
   fingeronit export [name]             the export questions, without the menu
-  fingeronit export --from A [--from B] [--days N | --all-time] [--md|--pdf|--both] [--clean]
+  fingeronit export --from A [--from B] [--days N | --all-time] [--md|--pdf|--both] [--full]
   fingeronit export --with A    everything to and from A, with your drafts to A
                 [--to DIR] [--open]
                                    every thread from A or B, straight through
@@ -3088,7 +3088,7 @@ cmd_menu() {
   done
 }
 
-# fingeronit export [--from ADDR | --with ADDR]... [--days N | --all-time] [--md|--pdf|--both] [--clean]
+# fingeronit export [--from ADDR | --with ADDR]... [--days N | --all-time] [--md|--pdf|--both] [--full]
 # --with gathers everything to and from the address, drafts included.
 #               [--to DIR] [--open] [--instance NAME] [--autopilot-test]
 # Any --from makes it run straight through: every thread, no picker.
@@ -3100,7 +3100,7 @@ export_reset() {
   EXPORT_KIND=""
   EXPORT_DEST=""
   EXPORT_OPEN=0
-  EXPORT_CLEAN=0
+  EXPORT_CLEAN=1
 }
 
 cmd_export_flags() {
@@ -3120,6 +3120,7 @@ cmd_export_flags() {
       --pdf) EXPORT_KIND=pdf ;;
       --both) EXPORT_KIND=both ;;
       --clean) EXPORT_CLEAN=1 ;;
+      --full) EXPORT_CLEAN=0 ;;
       --to) [[ "$#" -ge 2 ]] || { fail "--to needs a folder" || return; return; }; EXPORT_DEST="$2"; shift ;;
       --open) EXPORT_OPEN=1 ;;
       --instance) [[ "$#" -ge 2 ]] || { fail "--instance needs a name" || return; return; }; name="$2"; shift ;;
@@ -3208,8 +3209,8 @@ fingeronit ask — for agents. Ask your human for one narrow mail lookup.
 
   fingeronit ask --purpose "SENTENCE" (--from ADDR | --to ADDR) --about "WORDS"
                  --days N [--max N] [--read [--newest | --oldest]]
-                 [--then ...next lookup...] [--chars N] [--clean] [--check] [--wait SECONDS]
-  fingeronit ask --json < request.json   (add "clean": true for --clean)
+                 [--then ...next lookup...] [--chars N] [--full] [--check] [--wait SECONDS]
+  fingeronit ask --json < request.json   (add "clean": false for --full)
 
 Every lookup names one full address, one to six words about the topic, and a
 time window. --from is mail that address sent; --to is mail sent to it. You get
@@ -3229,12 +3230,12 @@ ID, sees what matched, and decides whether it goes to you. Attachments never do.
 Each message in a text is headed with From, To, Cc and Bcc (Bcc is known only
 for mail your human sent), its date and id.
 
---clean   leave out what a thread repeats: a reply's quoted copy of earlier
-          messages in the same thread ("On ... wrote:", "> " lines, Original
-          Message blocks) becomes "[quoted earlier message removed]", and HTML,
-          images, tracking pixels and invisible characters are stripped, the
-          way bleach strips them. A quote of mail not in the thread is kept.
-          Use it unless you need the quoted copies; your budget goes further.
+Text is clean by default: a reply's quoted copy of earlier messages in the
+same thread ("On ... wrote:", "> " lines, Original Message blocks) becomes
+"[quoted earlier message removed]", and HTML, images, tracking pixels and
+invisible characters are stripped, the way bleach strips them. A quote of mail
+not in the thread is kept. Your budget goes to new words.
+--full    keep every quoted copy and the raw text instead. Only when you need it.
 
 --check only checks the request and prints what your human would read.
 --wait is how long to wait for them (default 600 seconds).

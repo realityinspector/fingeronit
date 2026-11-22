@@ -16,7 +16,7 @@ Usage (python3 -I job.py CMD ...):
   describe CFG               checked JSON on stdin -> what the human reads
   reason CODE                checked JSON on stdin -> the Touch ID line
   count                      checked JSON on stdin -> number of lookups
-  clean                      checked JSON on stdin -> 1 for clean text, else 0
+  clean                      checked JSON on stdin -> 1 for clean text (the default), 0 for --full
   want I                     checked JSON on stdin -> list or read, for lookup I
   args PROVIDER I            checked JSON on stdin -> search arguments, one per line
   pick JOBFILE I             search JSON on stdin -> rows (id, date, from, subject)
@@ -105,8 +105,10 @@ def from_args(argv):
             if "chars" in req:
                 raise Refused("give --chars once: it is for the whole request")
             req["chars"] = value(a)
-        elif a == "--clean":
-            req["clean"] = True
+        elif a in ("--clean", "--full"):
+            if req.get("clean") is not None:
+                raise Refused("give --clean or --full once")
+            req["clean"] = a == "--clean"
         elif a in ("--newest", "--oldest"):
             cur["keep"] = a[2:]
         elif a in ("--from", "--to"):
@@ -246,7 +248,7 @@ def check(req, lim):
     if not MIN_CHARS <= chars <= top:
         raise Refused("--chars must be %d to %d (characters of text for the whole request)"
                       % (MIN_CHARS, top))
-    clean = req.get("clean", False)
+    clean = req.get("clean", True)  # clean is the default; --full keeps quoted copies
     if not isinstance(clean, bool):
         raise Refused("clean is true or false")
     return {"purpose": purpose, "lookups": out, "chars": chars, "clean": clean}
@@ -271,8 +273,10 @@ def describe(job, lim):
     if any(lk["want"] == "read" for lk in job["lookups"]):
         lines.append("  Text: up to %d characters in all. A thread found twice is sent once."
                      " Attachments never go to agents." % job.get("chars", DEFAULT_CHARS))
-        if job.get("clean"):
+        if job.get("clean", True):
             lines.append("  Clean: quoted history that repeats the thread, and HTML, are left out.")
+        else:
+            lines.append("  Full: every quoted copy and the raw text are kept (--full).")
     return "\n".join(lines)
 
 
@@ -522,7 +526,7 @@ def main(argv):
         elif cmd == "reason":
             print(reason(job, rest[0]))
         elif cmd == "clean":
-            print(1 if job.get("clean") else 0)
+            print(1 if job.get("clean", True) else 0)
         elif cmd == "count":
             print(len(job["lookups"]))
         elif cmd == "want":

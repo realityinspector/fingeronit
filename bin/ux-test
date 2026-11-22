@@ -1447,7 +1447,7 @@ def desk(root):
     def waiting(root, slice_):
         must("only you can approve" in slice_ or "Waiting for agent requests" in slice_, "desk banner missing")
         must(not live_lock(root), "the desk opened the door before a request")
-        state["p"] = ask_cmd(root, *(GOOD + ["--max", "2", "--read", "--clean"]), wait=False)
+        state["p"] = ask_cmd(root, *(GOOD + ["--max", "2", "--read"]), wait=False)
     def shown(root, slice_):
         must("An agent asks:" in slice_, "the request was not shown")
         must("Find the alpha note News sent me" in slice_, "the purpose was not shown")

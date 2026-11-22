@@ -67,7 +67,7 @@ Through the keeper, `gmail` may do only: `search`, `thread read`, `attachment li
 - **Which mail.** `1` is mail from the address. `2` is everything to and from it: their mail, mail you sent them, any thread that names the address, and your drafts to them (marked `[draft]`, with To, Cc, Bcc and body).
 - **Complete, not just search hits.** With HEY, fingeronit joins HEY's search with the contact's own thread list, because search alone can miss most threads. Gmail has no such list, so it uses search only. Each thread appears once.
 - **Every message shows From, To, Cc and Bcc** (Bcc is known only for mail you sent).
-- **`--clean`** leaves out what a thread repeats: each reply's quoted copy of earlier messages in the same thread becomes `[quoted earlier message removed]`, and HTML, images, tracking pixels and invisible characters are stripped, the way bleach strips them. A quote of mail that is not in the thread is kept.
+- **Clean by default.** Each reply's quoted copy of earlier messages in the same thread becomes `[quoted earlier message removed]`, and HTML, images, tracking pixels and invisible characters are stripped, the way bleach strips them. A quote of mail that is not in the thread is kept. `--full` keeps everything as it came.
 - **Attachments** are saved beside the file. The same file attached twice is saved once, and a different file with the same name becomes `name (2).ext`.
 - **Temporary by default.** Exports go to `~/fingeronit-export` (not synced by iCloud), and are deleted when fingeronit closes. First fingeronit lists what is there and asks you to move out what you want to keep: `o` opens Finder, `d` deletes. Ctrl-C does not skip that question. A folder you pick yourself with `--to` is left alone.
 - **If the terminal dies.** Closing the window, Terminal crashing, or the idle timer deletes the exports with no question, and reseals any open door. A fingeronit killed outright (`kill -9`, power loss) cannot clean up, so the next fingeronit you start sees exports whose owner is gone, says so, and deletes them when it closes. Exports owned by a fingeronit still running in another terminal are left to that one. A dropped network only marks the threads it could not read; the door still reseals, because that needs no network.
@@ -77,7 +77,7 @@ Through the keeper, `gmail` may do only: `search`, `thread read`, `attachment li
 | Command | What it does |
 | --- | --- |
 | `fingeronit` | The menu. |
-| `fingeronit export --from ADDR [--from ADDR2] [--days N \| --all-time] [--md \| --pdf \| --both] [--clean] [--to DIR] [--open]` | Export mail from one or more senders, no questions. |
+| `fingeronit export --from ADDR [--from ADDR2] [--days N \| --all-time] [--md \| --pdf \| --both] [--full] [--to DIR] [--open]` | Export mail from one or more senders, no questions. |
 | `fingeronit export --with ADDR ...` | The same, for everything to and from the address, drafts included. |
 | `fingeronit run -- box list` | One provider command, then shut. |
 | `fingeronit session` | A shell where `hey` (or `gmail`) works until `exit`. |
@@ -143,7 +143,7 @@ Point an agent at this repo and say "set it up and use it". The agent can build 
   - A thread found by two lookups is sent once.
   - Each text says how much was left out.
   - Each message is headed with From, To, Cc and Bcc (Bcc only for mail you sent).
-  - `--clean` drops quoted history that repeats the thread, and strips HTML the way bleach would, so the budget goes to new text. The desk shows you when a request asks for it.
+  - Text is clean by default: quoted history that repeats the thread is dropped, and HTML is stripped the way bleach would, so the budget goes to new text. An agent can ask for `--full` instead; the desk shows you which.
 - **One approval answers one request.** Nothing is cached. The next request needs your finger again.
 - **The limits live in `lockenv.cfg`** (`agent_max_days`, `agent_max_threads`, `agent_max_lookups`, `agent_max_chars`). Settings there can only lower the ceilings built into `lib/job.py`.
 
@@ -241,7 +241,7 @@ If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AG
 | `lib/providers/gmail.py` | The read-only Gmail client (Python, standard library only). |
 | `tests/test_gmail.py` | Its unit tests, against a fake Gmail. |
 | `tests/test_job.py` | Unit tests for the agent request rules. |
-| `lib/thread.py` | Turns a thread's JSON into text: From/To/Cc/Bcc headers, and `--clean`. Tested by `tests/test_thread.py`. |
+| `lib/thread.py` | Turns a thread's JSON into text: From/To/Cc/Bcc headers, and clean mode (the default; `--full` turns it off). Tested by `tests/test_thread.py`. |
 | `docs/gmail.md` | How to make your own Google OAuth client. |
 | `lockenv.cfg` | The pinned HEY release and checksums, `idle_minutes`, and the agent limits. |
 | `docs/fingeronit.svg` | The diagram above. |
