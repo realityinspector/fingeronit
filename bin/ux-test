@@ -86,6 +86,7 @@ case "\$cmd" in
     ;;
   unseal-stream)
     [[ "\$(head -c 7 "\$2")" == FINGER1 ]] || { printf 'stub: not a seal\n' >&2; exit 65; }
+    if [[ -f "\$root/var/cancel-touch-once" ]]; then rm -f "\$root/var/cancel-touch-once"; exit 1; fi
     printf '%064d\n' 0
     tail -c +9 "\$2"
     ;;
@@ -135,6 +136,8 @@ if [[ "${1:-}" == "version" ]]; then
 fi
 if [[ "${1:-}" == "search" ]]; then
   case " $* " in *" --json "*) ;; *) printf 'stub: search wants --json\n' >&2; exit 2 ;; esac
+  once="$(dirname "$0")/../var/fail-search-once"
+  if [[ -f "$once" ]]; then rm -f "$once"; printf 'stub: busy\n' >&2; exit 1; fi
   from="" to="" query=""
   prev=""
   for arg in "$@"; do
@@ -1405,11 +1408,20 @@ def desk(root):
         must('mail from news@example.com about "alpha", last 30 days, up to 2 threads' in slice_,
              "the lookup was not shown: " + slice_)
         must(not live_lock(root), "the door opened before approval")
+        # The first Touch ID is cancelled and the first search fails: both get retried.
+        for once in ("cancel-touch-once", "fail-search-once"):
+            open(os.path.join(root, "var", once), "w").close()
+    def retried(root, slice_):
+        must(not live_lock(root), "the door stayed open after a cancelled Touch ID")
+        must(not os.path.exists(os.path.join(ddir, "out")) or not os.listdir(os.path.join(ddir, "out")),
+             "the agent was answered before the retry")
     def reviewed(root, slice_):
         must("Touch ID code " in slice_, "no Touch ID code was shown")
         must("The door is shut again." in slice_, "the door was not shut before review")
         must(not live_lock(root) and not live_cred(root), "the door was open during review")
         must("Alpha note" in slice_, "the matching thread was not shown")
+        must("trying again (2 of 3)" in slice_, "a failed search was not retried")
+        must(not os.path.exists(os.path.join(root, "var", "fail-search-once")), "the search never ran")
         for other in ("Beta note", "Gamma note", "Ancient note"):
             must(other not in slice_, other + " was in the results")
     def sent(root, slice_):
@@ -1438,6 +1450,7 @@ def desk(root):
     steps = [
         {"wait": "Waiting for agent requests", "check": waiting},
         {"wait": "Approve with Touch ID? [y/N] ", "check": shown, "send": "y\r"},
+        {"wait": "Try again? [y/N] ", "check": retried, "send": "y\r"},
         {"wait": "Send this to the agent? [y/N] ", "check": reviewed, "send": "y\r"},
         {"wait": "Sent."},
         {"wait": "Waiting for agent requests", "check": sent},
@@ -1565,7 +1578,7 @@ make_root
 root="$ROOT"
 python3 "$root/drive.py" "$root" signin
 python3 "$root/drive.py" "$root" desk
-pass "agents: narrow asks only, the human approves each with Touch ID, sees results first"
+pass "agents: narrow asks only, the human approves each with Touch ID, sees results first, failures retried"
 
 make_root
 root="$ROOT"

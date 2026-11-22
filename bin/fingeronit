@@ -3207,6 +3207,10 @@ The answer is JSON on stdout.
 EOF
 }
 
+desk_ready() {
+  desk_dir_ok "$DESK_DIR" && desk_alive && [[ -d "$DESK_DIR/in" && ! -L "$DESK_DIR/in" ]]
+}
+
 ask_out() {
   printf '{"ok": false, "error": "%s"}\n' "$1"
   return "$2"
@@ -3255,7 +3259,13 @@ cmd_ask() {
     printf '\nNothing was sent. Run it again without --check to ask.\n'
     return 0
   fi
-  if ! desk_dir_ok "$DESK_DIR" || ! desk_alive || [[ ! -d "$DESK_DIR/in" || -L "$DESK_DIR/in" ]]; then
+  # A desk being restarted between two requests gets a few seconds to come back.
+  while ! desk_ready && [[ "$t" -lt 5 ]]; do
+    sleep 1
+    t=$((t + 1))
+  done
+  t=0
+  if ! desk_ready; then
     ask_out "no desk is open. Ask your human to run: fingeronit desk (in their own Terminal), then ask again." 75
     return
   fi
@@ -3349,6 +3359,23 @@ desk_next() {
   ls -1tr "$DESK_DIR/in" 2>/dev/null | grep -E '^[0-9a-f]{16}\.json$' | head -n 1 || true
 }
 
+# One mail call, tried up to three times. The mail service sometimes fails a call
+# that comes right after another; a short wait and a second try gets it.
+DESK_TRIES=3
+desk_try() {
+  local dest="$1" n=1
+  shift
+  while true; do
+    if run_hey "$@" > "$dest" 2> /dev/null; then
+      return 0
+    fi
+    [[ "$n" -lt "$DESK_TRIES" ]] || return 1
+    printf 'fingeronit: a mail call failed; trying again (%s of %s).\n' "$((n + 1))" "$DESK_TRIES" >&2
+    sleep "$n"
+    n=$((n + 1))
+  done
+}
+
 # Open the door for one approved request, run its searches, shut the door.
 # What comes back waits in DESK_ANSWER until you decide.
 desk_run() {
@@ -3380,7 +3407,7 @@ desk_run() {
       sargs+=("$line")
     done < <(printf '%s' "$job" | job_py args "$PROVIDER" "$i")
     set +e
-    run_hey mail search "${sargs[@]}" --json > "$work/s$i.json" 2> /dev/null
+    desk_try "$work/s$i.json" mail search "${sargs[@]}" --json
     st=$?
     set -e
     if [[ "$st" -ne 0 ]] || ! job_py pick "$work/job.json" "$i" < "$work/s$i.json" > "$work/l$i.tsv"; then
@@ -3394,7 +3421,7 @@ desk_run() {
         # A thread an earlier lookup already read is sent once.
         [[ " $seen " == *" $tid "* ]] && continue
         seen="$seen $tid"
-        run_hey mail thread read "$tid" --markdown > "$work/t${i}_$tid.md" 2> /dev/null \
+        desk_try "$work/t${i}_$tid.md" mail thread read "$tid" --markdown \
           || shred_path "$work/t${i}_$tid.md"
       done 4< "$work/l$i.tsv"
     fi
@@ -3444,11 +3471,18 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
     return 0
   fi
   audit "$DESK_NAME" desk approved "$(printf '%s' "$job" | job_py reason -)"
-  if ! desk_run "$DESK_NAME" "$job"; then
-    desk_reply "$id" 4 '{"ok": false, "error": "the lookup did not run (Touch ID cancelled, or the mail service failed)"}'
-    desk_waiting
-    return 0
-  fi
+  until desk_run "$DESK_NAME" "$job"; do
+    yn=""
+    if kill -0 "$waiter" 2> /dev/null; then
+      ask yn "That did not run (Touch ID cancelled, or the mail service failed). Try again? [y/N] " || yn=""
+    fi
+    if [[ "$yn" != y && "$yn" != Y && "$yn" != yes ]]; then
+      desk_reply "$id" 4 '{"ok": false, "error": "the lookup did not run (Touch ID cancelled, or the mail service failed)"}'
+      desk_waiting
+      return 0
+    fi
+    audit "$DESK_NAME" desk retried
+  done
   printf '\n\033[1mThis is what would go to the agent:\033[0m\n'
   printf '%s' "$DESK_ANSWER" | job_py review
   printf '\n'
