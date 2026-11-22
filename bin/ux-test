@@ -508,7 +508,8 @@ def drive(root, args, steps, timeout, exe="fingeronit"):
         os.execv(root + "/" + exe, [root + "/" + exe, *args])
     buf = b""
     pos = 0
-    deadline = time.time() + timeout
+    # UX_SLOW=4 bin/ux-test gives a busy Mac four times as long. The default is 1.
+    deadline = time.time() + timeout * float(os.environ.get("UX_SLOW", "1"))
     try:
         for step in steps:
             buf, idx, slice_ = read_until(pid, fd, buf, pos, step["wait"], deadline)
@@ -941,7 +942,7 @@ def export_pick(root):
         ), "send": " "},
         {"wait": "Choose:", "send": "q"},
     ]
-    code, all_text = drive(root, [], steps, 150)
+    code, all_text = drive(root, [], steps, 40)
     must(code == 0, "export exit %s" % code)
     must("Door shut." in all_text, "export quit did not shut")
 
@@ -982,7 +983,7 @@ def export_all(root):
         {"wait": "hey > ", "send": "fingeronit status\n"},
         {"wait": "Choose:", "check": lambda root, sl: must("fingeronit command, not a hey one" in sl, "other fingeronit commands were not explained"), "send": "q"},
     ]
-    code, all_text = drive(root, [], steps, 150)
+    code, all_text = drive(root, [], steps, 40)
     must(code == 0, "export-all exit %s" % code)
     must("Door shut." in all_text, "export-all quit did not shut")
 
@@ -1048,7 +1049,7 @@ def inside(root):
         {"wait": "Back to session temp", "send": "exit\n"},
         {"wait": "Choose:", "check": assert_session, "send": "q"},
     ]
-    code, all_text = drive(root, [], steps, 150)
+    code, all_text = drive(root, [], steps, 40)
     must(code == 0, "inside exit %s" % code)
     must("Door shut." in all_text, "inside quit did not shut")
 
@@ -1187,7 +1188,7 @@ def farewell_menu(root):
         {"wait": "Ctrl-C does not skip this", "send": "d"},
         {"wait": "Deleted"},
     ]
-    code, all_text = drive(root, [], steps, 150)
+    code, all_text = drive(root, [], steps, 40)
     must(not os.path.exists(os.path.join(home, "fingeronit-export")), "the export folder survived Ctrl-C then d")
     must(not live_lock(root) and not live_cred(root), "farewell left the door open")
 
@@ -1277,7 +1278,7 @@ def prompts(root):
         {"wait": "Choose:", "check": lambda root, sl: must(
             not live_lock(root), "Ctrl-C at the hey prompt left the door open"), "send": "q"},
     ]
-    code, all_text = drive(root, [], steps, 150)
+    code, all_text = drive(root, [], steps, 40)
     must(code == 0, "prompts exit %s\n%s" % (code, all_text))
 
 def hangup(root):
@@ -1501,7 +1502,7 @@ def gmail_session(root):
         {"wait": "--all", "send": "exit\n"},
         {"wait": "Choose:", "check": assert_session, "send": "q"},
     ]
-    code, all_text = drive(root, [], steps, 150)
+    code, all_text = drive(root, [], steps, 40)
     must(code == 0, "gmail session exit %s" % code)
 
 GOOD = ["--purpose", "Find the alpha note News sent me last week", "--from", "news@example.com",
