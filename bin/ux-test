@@ -1708,6 +1708,12 @@ def drafts(root):
         must(ans["draft_id"] == "777" and ans["where"] == "HEY drafts", "draft answer: %s" % ans)
         must(ans["attachments"][0]["sha256"] == hashlib.sha256(b"DECK-ORIGINAL").hexdigest(), "wrong hash")
         must("deck is attached" not in out.decode(), "mail content went back to the agent")
+        must(ans["body_edited"] is True, "the human edited the body but the agent was not told: %s" % ans)
+        must(ans["body_requested_sha256"] == hashlib.sha256(b"Hi Pat,\n\nThe deck is attached.\n\nSam\n").hexdigest(),
+             "the requested body's hash is wrong: %s" % ans)
+        must("EDITED-LINE" not in out.decode() and
+             hashlib.sha256(b"Hi Pat,\n\nThe deck is attached.\n\nSam\nEDITED-LINE\n").hexdigest() not in out.decode(),
+             "what the human typed, or its hash, went back to the agent")
         calls = [json.loads(l) for l in open(log)]
         must(len(calls) == 1, "expected one draft call: %s" % calls)
         args = calls[0]["args"]
@@ -1739,6 +1745,7 @@ def drafts(root):
     def allowed(root, slice_):
         out, _ = state["p"].communicate(timeout=20)
         must(state["p"].returncode == 0, "the draft from a newly allowed folder failed: %s" % out)
+        must(json.loads(out.decode())["body_edited"] is False, "an unedited draft was reported as edited: %s" % out)
         cfg = open(os.path.join(root, "lockenv.cfg")).read()
         local = open(os.path.join(root, "lockenv.local.cfg")).read()
         must(cards not in cfg and "agent_draft_folders = %s" % os.path.realpath(cards) in local,

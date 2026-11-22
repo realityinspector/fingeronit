@@ -269,7 +269,12 @@ def check(req, lim):
         subject = check_text(subject, "--subject", 1, 200)
     body = check_text(req.get("body"), "the body", 1, lim["agent_draft_max_body"], lines=True)
     out = {"purpose": purpose, "to": to, "cc": cc, "body": body,
-           "attach": check_attach(req.get("attach"), lim)}
+           "attach": check_attach(req.get("attach"), lim),
+           # What the agent proposed, so the answer can say whether the human changed it.
+           # The first is of the text exactly as sent (what sha256sum gives on the file);
+           # the second is of the checked text the desk compares against.
+           "body_requested_sha256": hashlib.sha256(req["body"].encode("utf-8")).hexdigest(),
+           "body_checked_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest()}
     if thread is not None:
         out["reply_to_thread"] = thread
     else:
@@ -465,9 +470,16 @@ def result(job, hey_text):
     draft_id = d.get("id") if isinstance(d, dict) else None
     if not isinstance(draft_id, int) or isinstance(draft_id, bool):
         raise Refused("the mail service did not say which draft it made")
-    return {"ok": True, "draft_id": str(draft_id), "where": "HEY drafts",
-            "attachments": [{"name": a["name"], "bytes": a["bytes"], "sha256": a["sha256"]}
-                            for a in job["attach"]]}
+    out = {"ok": True, "draft_id": str(draft_id), "where": "HEY drafts",
+           "attachments": [{"name": a["name"], "bytes": a["bytes"], "sha256": a["sha256"]}
+                           for a in job["attach"]]}
+    # Yes or no, and the hash of the agent's own text. Never the saved text or its hash:
+    # a hash of what your human typed lets an agent test guesses at it.
+    if "body_requested_sha256" in job:
+        saved = hashlib.sha256(job["body"].encode("utf-8")).hexdigest()
+        out["body_edited"] = saved != job.get("body_checked_sha256")
+        out["body_requested_sha256"] = job["body_requested_sha256"]
+    return out
 
 
 # ---------------------------------------------------------------- command line

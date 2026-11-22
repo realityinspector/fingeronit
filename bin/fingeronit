@@ -3396,7 +3396,13 @@ JSON form: {"purpose": "...", "to": ["a@example.com"], "cc": [],
   "subject": "...", "body": "...", "attach": ["/full/path"], "reply_to_thread": "123"}
 
 Answer on success: {"ok": true, "draft_id": "...", "where": "HEY drafts",
-  "attachments": [{"name", "bytes", "sha256"}]}. No mail content comes back.
+  "attachments": [{"name", "bytes", "sha256"}], "body_edited": true|false,
+  "body_requested_sha256": "..."}. No mail content comes back.
+body_edited says whether your human changed the body before saving (yes or
+no, nothing of what they wrote). body_requested_sha256 is the hash of the body
+you sent, exactly as in your --body-file (sha256sum), so you can record which
+text you proposed. If body_edited is false, the saved body is that text. If it
+is true, you cannot know the saved text: ask your human what changed.
 
 Exit codes: 0 draft saved, 2 refused, 3 your human said no, 4 the mail service
 failed, 5 Touch ID was cancelled, 75 no desk is open, 124 timed out.
@@ -3841,7 +3847,7 @@ desk_take_draft() {
   desk_reply "$id" 0 "$DESK_DRAFT_OUT"
   printf '%s %s\n' "$(date +%s)" "$id" >> "$dir/desk-drafts"
   chmod 600 "$dir/desk-drafts"
-  audit "$DESK_NAME" desk drafted "request=$id" "$(printf '%s' "$DESK_DRAFT_OUT" | "$PYTHON3" -I -c 'import json,sys; d = json.load(sys.stdin); print("draft=%s files=%d" % (d["draft_id"], len(d["attachments"])))')" \
+  audit "$DESK_NAME" desk drafted "request=$id" "$(printf '%s' "$DESK_DRAFT_OUT" | "$PYTHON3" -I -c 'import json,sys; d = json.load(sys.stdin); print("draft=%s files=%d edited=%s" % (d["draft_id"], len(d["attachments"]), d.get("body_edited", "?")))')" \
     "$(printf '%s' "$job" | draft_py reason -)"
   printf 'Draft saved in HEY. It was not sent.\n'
   if [[ "$always" -eq 1 ]]; then

@@ -160,6 +160,39 @@ class DraftTests(unittest.TestCase):
         with self.assertRaises(Refused):
             draft.result(j, "not json")
 
+    def saved(self, **kw):
+        with tempfile.TemporaryDirectory() as s:
+            j = draft.stage(self.req(**kw), self.lim, "/x", "/x", s)
+        return j
+
+    def test_body_edited_is_a_yes_or_no_and_a_hash_of_what_was_asked(self):
+        import hashlib
+        ok = json.dumps({"ok": True, "data": {"id": 777}})
+        j = self.saved()
+        out = draft.result(j, ok)
+        self.assertIs(out["body_edited"], False)
+        self.assertEqual(out["body_requested_sha256"], hashlib.sha256(b"Hi Pat,\n\nHere it is.\n").hexdigest())
+        edited = draft.check_text("Hi Pat,\n\nHere it is. P.S. call me.\n", "the body", 1,
+                                  self.lim["agent_draft_max_body"], lines=True)
+        j2 = dict(j, body=edited)
+        out2 = draft.result(j2, ok)
+        self.assertIs(out2["body_edited"], True)
+        self.assertEqual(out2["body_requested_sha256"], out["body_requested_sha256"])
+        # Nothing about what the human typed comes back: no text, no hash of it.
+        text = json.dumps(out2)
+        self.assertNotIn("P.S.", text)
+        self.assertNotIn(hashlib.sha256(edited.encode()).hexdigest(), text)
+        # Edited and then put back is not an edit.
+        self.assertIs(draft.result(dict(j2, body=j["body"]), ok)["body_edited"], False)
+
+    def test_body_edited_ignores_line_ending_style(self):
+        j = self.saved(body="one\r\ntwo\r\n")
+        self.assertIs(draft.result(j, json.dumps({"ok": True, "data": {"id": 1}}))["body_edited"], False)
+
+    def test_an_agent_cannot_send_the_hash_fields(self):
+        self.refused(self.req(body_requested_sha256="0" * 64), "unknown field")
+        self.refused(self.req(body_edited=False), "unknown field")
+
     def test_describe_shows_everything(self):
         with tempfile.TemporaryDirectory() as s:
             j = draft.stage(self.req(body="line\n" * 3000), self.lim, "/x", "/x", s)
