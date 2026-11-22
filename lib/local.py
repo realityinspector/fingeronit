@@ -155,9 +155,9 @@ PLAN_SCHEMA = {
         "setting": {"type": "string", "enum": [""] + sorted(SETTINGS)},
         "value": {"type": "string"},
     },
-    # Only intent is required: every token costs time on a small Mac, so the model
-    # writes just the fields its intent uses.
-    "required": ["intent"],
+    # Every field is required. Letting the model leave fields out saves a few
+    # tokens, but small models then drop the question and want fields (measured).
+    "required": ["intent", "sender", "words", "days", "want", "question", "setting", "value"],
 }
 
 PLAN_PROMPT = """You turn one request about the user's own email into JSON for fingeronit, a read-only mail tool. Reply with the JSON only.
@@ -172,7 +172,7 @@ intent:
 - config: change a fingeronit setting. setting: one of %s. value: the new value only (a number, a folder path or a model name).
 - status: is fingeronit working, which account. doctor: check or diagnose problems. desk: let agents ask, open the desk.
 - help: anything else, and anything that sends, replies, deletes, archives or moves mail (fingeronit cannot).
-Leave out fields the intent does not use."""
+Unused fields: "" or [] or 0."""
 
 EXAMPLES = [
     ("find all the emails from Hyatt",
@@ -233,10 +233,16 @@ def quoted(a):
     return "'%s'" % a.replace("'", "'\\''") if re.search(r"[^\w@./:-]", a) else a
 
 
+ASKS = re.compile(r"^(what|what's|whats|when|where|which|who|how|is|are|does|do|did)\b|\?\s*$|"
+                  r"\bmy\b.{0,60}\b(number|code|id|pin|password|confirmation|balance|address|date|time)\b", re.I)
+
+
 def find_plan(p, sentence):
     sender = tidy_sender(p.get("sender"))
     words = tidy_words(p.get("words"), sender)
     question = " ".join(str(p.get("question") or "").split())[:200]
+    if not question and ASKS.search(sentence) and not re.match(r"(?i)^(find|show|list|get)\b.*\b(emails|mails|messages|threads)\b", sentence):
+        question = sentence  # a question, whatever the model said: read, and look for the answer
     want = "read" if (p.get("want") == "read" or question) else "list"
     if want == "read" and not question:
         question = sentence
@@ -350,8 +356,7 @@ def plan(cfg, sentence):
         raise NotUnderstood("one sentence, please (400 characters at most)")
     msgs = [{"role": "system", "content": PLAN_PROMPT % ", ".join(sorted(SETTINGS))}]
     for q, a in EXAMPLES:
-        msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": json.dumps({k: v for k, v in a.items() if v not in ("", [], 0)},
-                                                                    separators=(",", ":"))}]
+        msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": json.dumps(full(a))}]
     msgs.append({"role": "user", "content": sentence})
     last, p = None, None
     for _ in range(2):

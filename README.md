@@ -126,6 +126,7 @@ fingeronit nl "close the session after 10 idle minutes"
 - **For a question,** the model reads the threads it found and answers only with a quote that fingeronit checks is really in the mail.
 - **It only reads mail and changes fingeronit's settings.** It cannot send, reply, delete or move mail.
 - **Mail text never leaves the Mac:** `local_url` must point at this machine.
+- **It is not quick on a 16 GB M1.** A list takes about a minute; a question takes 2 to 6 minutes, because each part of mail read takes about a minute. `granite4.2:8b` is faster and a little less accurate.
 
 Setup, model choice, and what each failure means: [docs/local.md](docs/local.md). The same search without a model: `fingeronit find --help`.
 

@@ -31,24 +31,28 @@ Settings, in `lockenv.cfg` (defaults) or `lockenv.local.cfg` (yours):
 | --- | --- | --- |
 | `local_model` | `gemma4:12b-it-qat` | The Ollama model. |
 | `local_url` | `http://127.0.0.1:11434` | Must be this Mac. Anything else is refused, because mail text is sent to the model. |
-| `local_timeout` | `240` | Seconds to wait for one answer from the model. |
+| `local_timeout` | `240` | Seconds to wait for one answer from the model. The first answer also loads the model. |
 | `local_ctx` | `8192` | The context window asked for. Each prompt stays well under it. |
 
 To change the model in plain language: `fingeronit nl "use granite4.2:8b as the local model"`.
 
 ## Which model
 
-Measured on this Mac (M1, 16 GB), on 12 test sentences (finds, questions,
-settings, and requests it must turn down):
+Measured on this Mac (M1, 16 GB), on 12 test sentences: finds, questions,
+settings, and requests it must turn down.
 
-| Model | Right | Seconds per request | Notes |
-| --- | --- | --- | --- |
-| `gemma4:12b-it-qat` | 12 of 12 | about 35 to 50 | **The default.** Best at picking the sender, the words and the time window. |
-| `granite4.2:8b` | 11 of 12 | about 20 | Faster; missed "my landlord about the lease". Worth it if 12B is too slow. |
-| `granite4.2:3b` | see below | | |
-| `hey-local` | not used | | The same Gemma weights, with a system prompt telling it to run `hey` itself. That would bypass fingeronit, so fingeronit does not use it. |
+| Model | Right | Planning | Reading one part | Notes |
+| --- | --- | --- | --- | --- |
+| `gemma4:12b-it-qat` | 12 of 12 | 35 to 55 s | 60 to 80 s | **The default.** Best at the sender, the words, the time window, and settings. |
+| `granite4.2:8b` | 11 of 12 | about 20 s | | Faster. Missed "my landlord about the lease". |
+| `granite4.2:3b` | 9 of 12 | about 11 s | | Too often wrong: read a settings change as a status check. Not recommended. |
+| `hey-local` | not used | | | The same Gemma weights, with a system prompt telling it to run `hey` itself. That would bypass fingeronit, so fingeronit does not use it. |
 
-On a Mac with more memory, Gemma is several times faster.
+**What to expect with the default:**
+- A list ("find all the emails from Hyatt") takes about a minute before the Touch ID prompt.
+- A question takes 2 to 6 minutes in all, since each part of mail read costs about a minute.
+- The first request after a while also loads the model (7 GB), which adds time.
+- With more free memory it is several times faster: this Mac had about 15% free while measuring. Quit big apps first, or switch to `granite4.2:8b`.
 
 ## What it does with your words
 
@@ -76,6 +80,7 @@ version can never be changed this way.
 A small model does well when each job is small and its output is checked:
 
 - **The plan prompt is about 800 tokens**: a short rule list and six examples. The model writes a few fields of JSON, held to a schema by Ollama, at temperature 0.
+- **Some things never depend on the model.** A sentence that starts with send, reply, forward, delete, archive or move is turned down before any model sees it. A sentence that asks a question always reads the mail and looks for the answer.
 - **Python does the rest.** It tidies the sender ("Hyatt Hotels" becomes `hyatt`), drops filler words, picks the lookups, and applies the same rules as `fingeronit find`. A plan that breaks them is sent back to the model once with the reason, then refused with examples.
 - **Reading is one part at a time**, never a whole mailbox, so a 4,000-token window is enough.
 - **An answer needs evidence.** One the mail does not bear out is thrown away and counted ("1 answer thrown away: the quote was not in the mail").
