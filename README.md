@@ -18,6 +18,7 @@ On a Mac, a mail CLI keeps your login where any program running as you can usual
 - **Out of your user's reach while open** (optional, one `sudo`). A hidden `_fingeronit` user holds the open login, and runs `hey` or `gmail` only for the terminal that opened it.
 - **Shuts itself.** 20 minutes with no keys pressed and the door closes and reseals.
 - **Agents ask, you approve.** An agent can request one narrow lookup with `fingeronit ask`. You see the purpose in `fingeronit desk`, approve it with Touch ID, and see the results before the agent gets them.
+- **Agents draft, you send.** An agent can leave a draft in HEY with `fingeronit draft`. You read all of it first, and only you can send it.
 
 ## Quick start
 
@@ -83,6 +84,7 @@ Through the keeper, `gmail` may do only: `search`, `thread read`, `attachment li
 | `fingeronit login [--provider hey\|gmail] [--client FILE] [NAME]` | Sign in. The default instance is `temp`, the default provider `hey`. `--client` is your Google OAuth client file, for Gmail. |
 | `fingeronit desk [NAME]` | Lets agents ask. You approve each request with Touch ID, then choose whether its results go to the agent. |
 | `fingeronit ask ...` | For agents: one narrow lookup, waiting on your approval. `--help` lists the rules. |
+| `fingeronit draft ...` | For agents: one HEY draft, with attachments, waiting on your approval. It never sends. |
 | `fingeronit seal-live` | Puts a crashed session's login back in the seal. |
 | `fingeronit clean` | Shreds scratch that an abandoned session left behind. This also happens on its own at start. |
 | `fingeronit clean-old` | HEY only: removes an older HEY CLI login (`~/.config/hey-cli` and the keychain item `hey`) after you type REMOVE. |
@@ -143,16 +145,35 @@ Point an agent at this repo and say "set it up and use it". The agent can build 
 
 `fingeronit ask --check ...` shows what you would read, without asking you. `fingeronit ask --help` lists the rules for the agent.
 
-**Exit codes:**
+**Leave a draft (HEY only).** An agent can write an email for you to send:
+
+```sh
+bin/fingeronit draft --purpose "Send Pat the deck we discussed on Monday" \
+  --to pat@acme.example --subject "The deck" --body-file /path/body.md \
+  --attach ~/work/deliverables/deck.pdf
+```
+
+- **It never sends.** There is no send flag, in the flags or the JSON form, and the desk only ever runs HEY with `--draft`. You send it from HEY yourself.
+- **You see all of it first:** the purpose, To, Cc, Subject, the whole body, and each attachment's name, path, size and hash. Then `y` (Touch ID), `e` (edit the body in `$EDITOR`), or no.
+- **The bytes you see are the bytes attached.** The desk copies each file into a private folder when it shows it, and attaches those copies.
+- **Attachments only come from folders you list** in `agent_draft_folders` in `lockenv.cfg`. It is empty at first, so attachments are off. Symlinks, hidden files, `~/.config`, `~/.ssh`, keychains and this folder are always refused.
+- **Replies only to threads you already sent the agent.** `--reply-to-thread ID` works only for a thread an approved `ask` returned in the last 30 days.
+- **Limits** (`lockenv.cfg`): 10 recipients, 20,000 characters of body, 10 files, 25 MB of files, 5 drafts an hour. Over the size limit, the refusal names the file that tipped it, so the agent can offer a link.
+- **The agent gets back** the draft id and each attachment's name, size and hash. No mail content.
+
+**Exit codes, for `ask` and `draft`:**
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Sent. |
+| 0 | Sent, or draft saved. |
 | 2 | Refused: the reason is in the JSON. |
 | 3 | You said no, or kept the results. |
-| 4 | The lookup failed. |
-| 75 | No desk is open. |
+| 4 | The mail service failed. |
+| 5 | Touch ID was cancelled. |
+| 75 | No desk is open, or it closed mid-request. The agent hears within seconds. |
 | 124 | Timed out. |
+
+**Failures.** A search or thread read that fails is retried twice by itself. If Touch ID is cancelled or the door will not open, the desk asks whether to try the same request again. A draft is never retried on its own, so you never get two copies.
 
 **Know the limit.** fingeronit can stop an agent that only uses `fingeronit ask`. It cannot stop an agent that rewrites fingeronit's own files, or your shell, before you run the desk, because that agent runs as you. Two defenses:
 
@@ -169,6 +190,7 @@ Point an agent at this repo and say "set it up and use it". The agent can build 
 | Injected code skipping Touch ID: `bin/build` signs with the hardened runtime. | Exports, while they exist. Deleted files can survive in Spotlight, Time Machine snapshots, or APFS free space. |
 | Token printing and settings changes through `fingeronit run`. | The audit log under `var/instances`, which records times, senders and commands in plain text. |
 | An agent asking for more than one narrow lookup: `fingeronit ask` refuses it before you are asked, and the desk checks it again. | What you send an agent. Once sent, it is as private as the agent and its logs. |
+| An agent sending mail: `fingeronit draft` only saves drafts, and you read each one before it is saved. | A draft you send without reading it again in HEY. |
 | A Touch ID prompt raised by another program: every prompt fingeronit raises shows a four-letter code that is also in your terminal. | An agent that can rewrite fingeronit's files or your shell before you run it. Keep this folder out of its write access. |
 
 This is one padlock, not a regulated control.
@@ -190,7 +212,8 @@ If the HEY CLI was set up on this Mac before fingeronit, its login may still be 
 If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AGENTS.md) first. In short:
 
 - **To get mail,** run `bin/fingeronit ask` (see [Let an agent use it](#let-an-agent-use-it)). Your human approves each request at their desk. Do not ask for more than the task needs.
-- **You may also run** `bin/build`, `bin/fingeronit doctor`, `status`, `version`, `help`, and `ask --help` / `ask --check`.
+- **To leave an email for your human to send,** run `bin/fingeronit draft`. It never sends.
+- **You may also run** `bin/build`, `bin/fingeronit doctor`, `status`, `version`, `help`, and `ask`/`draft` with `--help` or `--check`.
 - **Do not** run any other `fingeronit` command, or `hey`, `gmail`, `finger-touch`, `finger-seal`, `lib/providers/gmail.py`, or anything in `libexec/`.
 - **Do not** read `var/`, audit logs, sealed files, `~/fingeronit-export`, `~/.config/hey-cli`, or `~/.config/fingeronit-gmail`.
 - **Do not** search or list the user's email any other way, and do not try to widen a request that was refused or said no to.

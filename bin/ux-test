@@ -86,7 +86,8 @@ case "\$cmd" in
     ;;
   unseal-stream)
     [[ "\$(head -c 7 "\$2")" == FINGER1 ]] || { printf 'stub: not a seal\n' >&2; exit 65; }
-    if [[ -f "\$root/var/cancel-touch-once" ]]; then rm -f "\$root/var/cancel-touch-once"; exit 1; fi
+    if [[ -f "\$root/var/cancel-touch-once" ]]; then rm -f "\$root/var/cancel-touch-once"; exit 77; fi
+    if [[ -f "\$root/var/hang-touch-once" ]]; then rm -f "\$root/var/hang-touch-once"; trap '' HUP; sleep 25; exit 77; fi
     printf '%064d\n' 0
     tail -c +9 "\$2"
     ;;
@@ -133,6 +134,24 @@ esac
 if [[ "${1:-}" == "version" ]]; then
   printf 'hey version stub\n'
   exit 0
+fi
+if [[ "${1:-}" == "compose" || "${1:-}" == "reply" ]]; then
+  python3 - "$(dirname "$0")/../var/drafts.log" "$@" << 'PY3'
+import json, sys
+log, args = sys.argv[1], sys.argv[2:]
+files = {}
+for a in args:
+    if a.startswith("--attach="):
+        with open(a[len("--attach="):], "rb") as f:
+            files[a[len("--attach="):]] = f.read().decode("latin-1")
+with open(log, "a") as f:
+    f.write(json.dumps({"args": args, "files": files}) + "\n")
+if "--draft" not in args or "send" in args:
+    sys.stderr.write("stub: that would send\n")
+    sys.exit(9)
+print(json.dumps({"ok": True, "data": {"id": 777}}))
+PY3
+  exit $?
 fi
 if [[ "${1:-}" == "search" ]]; then
   case " $* " in *" --json "*) ;; *) printf 'stub: search wants --json\n' >&2; exit 2 ;; esac
@@ -378,6 +397,7 @@ make_root() {
   cp "$SRC" "$ROOT/bin/fingeronit"
   cp "$KEEPER_SRC" "$ROOT/lib/keeper"
   cp "$HERE/../lib/job.py" "$ROOT/lib/job.py"
+  cp "$HERE/../lib/draft.py" "$ROOT/lib/draft.py"
   chmod 700 "$ROOT/lib/keeper"
   chmod 700 "$ROOT/bin/fingeronit"
   ln -s bin/fingeronit "$ROOT/fingeronit"
@@ -1470,6 +1490,160 @@ def desk(root):
     code, out, _ = ask_cmd(root, *GOOD)
     must(code == 75, "ask after the desk closed: %s" % code)
 
+def draft_cmd(root, *args, wait=True, stdin=None):
+    import subprocess
+    p = subprocess.Popen([os.path.join(root, "fingeronit"), "draft", *args],
+                         stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    if not wait:
+        return p
+    out, err = p.communicate(input=stdin.encode() if stdin is not None else None, timeout=30)
+    return p.returncode, out.decode(), err.decode()
+
+def drafts(root):
+    import json, hashlib
+    ddir = os.environ["FINGERONIT_DESK_DIR"]
+    home = os.path.dirname(ddir)
+    ok = os.path.join(home, "deliverables")
+    os.makedirs(ok, exist_ok=True)
+    with open(os.path.join(root, "lockenv.cfg"), "w") as f:
+        f.write("agent_draft_max_mb = 1\nagent_draft_folders = %s\n" % ok)
+    def put(path, data):
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+    deck = put(os.path.join(ok, "deck.pdf"), b"DECK-ORIGINAL")
+    hidden = put(os.path.join(ok, ".env"), b"KEY=1")
+    big = put(os.path.join(ok, "video.mp4"), b"v" * (1024 * 1024 + 1))
+    link = os.path.join(ok, "link.pdf")
+    if not os.path.lexists(link):
+        os.symlink(deck, link)
+    body = put(os.path.join(home, "body.md"), b"Hi Pat,\n\nThe deck is attached.\n\nSam\n")
+    base = ["--purpose", "Send Pat the deck we talked about on Monday", "--to", "pat@example.com",
+            "--subject", "The deck", "--body-file", body]
+    for args, why in [
+        (base + ["--send"], "unknown flag"),
+        (base + ["--bcc", "x@example.com"], "unknown flag"),
+        (["--purpose", "Send Pat the deck we talked about", "--to", "example.com", "--subject", "x",
+          "--body-file", body], "full email addresses"),
+        (base + ["--attach", "/etc/hosts"], "never attached"),
+        (base + ["--attach", hidden], "hidden"),
+        (base + ["--attach", link], "symlink"),
+        (base + ["--attach", deck, "--attach", big], "video.mp4 takes the attachments over 1 MB"),
+        (base[:6] + ["--body-file", "/nonexistent"], "cannot read --body-file"),
+    ]:
+        code, out, _ = draft_cmd(root, *args)
+        must(code == 2 and why in out, "draft was not refused for %r: %s %s" % (why, code, out))
+    code, out, _ = draft_cmd(root, "--check", *base, "--attach", deck)
+    must(code == 0 and "This creates a draft. It does not send." in out and "The deck is attached." in out,
+         "draft --check: %s %s" % (code, out))
+    code, out, _ = draft_cmd(root, *base)
+    must(code == 75, "draft without a desk: %s %s" % (code, out))
+
+    editor = put(os.path.join(home, "editor.sh"), b"#!/bin/sh\nprintf 'EDITED-LINE\\n' >> \"$1\"\n")
+    os.chmod(editor, 0o700)
+    os.environ["VISUAL"] = editor
+    log = os.path.join(root, "var/drafts.log")
+    state = {}
+    def first(root, slice_):
+        state["p"] = draft_cmd(root, *(base[:4] + ["--body-file", body, "--reply-to-thread", "999"]), wait=False)
+    def unseen_thread(root, slice_):
+        out, _ = state["p"].communicate(timeout=20)
+        must(state["p"].returncode == 2 and b"never sent to you" in out, "an unseen thread was allowed: %s" % out)
+        state["p"] = draft_cmd(root, *(base + ["--attach", deck, "--cc", "lee@example.com"]), wait=False)
+    def shown(root, slice_):
+        for want in ("Send Pat the deck", "To:       pat@example.com", "Cc:       lee@example.com",
+                     "Subject:  The deck", "The deck is attached.", "deck.pdf", deck,
+                     "sha256 " + hashlib.sha256(b"DECK-ORIGINAL").hexdigest()[:12],
+                     "This creates a draft. It does not send."):
+            must(want in slice_, "the draft screen lacks %r" % want)
+        must(not live_lock(root), "the door opened before approval")
+        put(deck, b"DECK-SWAPPED-AFTER-REVIEW")
+    def saved(root, slice_):
+        p = state["p"]
+        out, err = p.communicate(timeout=20)
+        must(p.returncode == 0, "draft exit %s: %s %s" % (p.returncode, out, err))
+        ans = json.loads(out.decode())
+        must(ans["draft_id"] == "777" and ans["where"] == "HEY drafts", "draft answer: %s" % ans)
+        must(ans["attachments"][0]["sha256"] == hashlib.sha256(b"DECK-ORIGINAL").hexdigest(), "wrong hash")
+        must("deck is attached" not in out.decode(), "mail content went back to the agent")
+        calls = [json.loads(l) for l in open(log)]
+        must(len(calls) == 1, "expected one draft call: %s" % calls)
+        args = calls[0]["args"]
+        must(args[:2] == ["compose", "--draft"], "not a draft: %s" % args)
+        must("--to=pat@example.com" in args and "--cc=lee@example.com" in args, "recipients: %s" % args)
+        msg = [a for a in args if a.startswith("--message=")][0]
+        must("EDITED-LINE" in msg and "The deck is attached." in msg, "the edited body was not saved")
+        must(list(calls[0]["files"].values()) == ["DECK-ORIGINAL"], "the attached bytes were not the reviewed ones")
+        must(not os.listdir(os.path.join(ddir, "stage")), "the staged copies were left behind")
+        audit_log = open(os.path.join(root, "var/instances/temp/audit.log")).read()
+        must("desk drafted" in audit_log and "draft=777" in audit_log, "the draft was not audited")
+        state["p"] = draft_cmd(root, *base, wait=False)
+    def no(root, slice_):
+        out, _ = state["p"].communicate(timeout=20)
+        must(state["p"].returncode == 3, "a no was not passed on: %s" % out)
+        open(os.path.join(root, "var", "cancel-touch-once"), "w").close()
+        state["p"] = draft_cmd(root, *base, wait=False)
+    def cancelled(root, slice_):
+        out, _ = state["p"].communicate(timeout=20)
+        must(state["p"].returncode == 5 and b"Touch ID was cancelled" in out, "cancel was not exit 5: %s" % out)
+        must(len(open(log).read().splitlines()) == 1, "a cancelled draft still called the mail service")
+    steps = [
+        {"wait": "Waiting for agent requests", "check": first},
+        {"wait": "Refused a draft that broke the rules.", "check": unseen_thread},
+        {"wait": "Save this draft with Touch ID?", "check": shown},
+        {"wait": "N = no] ", "send": "e\r"},
+        {"wait": "Body changed."},
+        {"wait": "N = no] ", "send": "y\r"},
+        {"wait": "Draft saved in HEY. It was not sent."},
+        {"wait": "Waiting for agent requests", "check": saved},
+        {"wait": "N = no] ", "send": "n\r"},
+        {"wait": "Said no."},
+        {"wait": "Waiting for agent requests", "check": no},
+        {"wait": "N = no] ", "send": "y\r"},
+        {"wait": "No draft was saved: Touch ID was cancelled."},
+        {"wait": "Waiting for agent requests", "check": cancelled, "send": "q"},
+        {"wait": "Desk closed."},
+    ]
+    code, text = drive(root, ["desk"], steps, 90)
+    must(code == 0, "desk exit %s" % code)
+    must(not live_lock(root) and seal(root), "the desk left the door open or lost the seal")
+
+def desk_gone(root):
+    """A desk whose Terminal closes while it waits on Touch ID: the agent hears at once."""
+    import signal
+    ddir = os.environ["FINGERONIT_DESK_DIR"]
+    pid, fd = os.forkpty()
+    if pid == 0:
+        os.chdir(root)
+        os.execv(root + "/fingeronit", [root + "/fingeronit", "desk"])
+    buf = b""
+    deadline = time.time() + 40
+    buf, idx, _ = read_until(pid, fd, buf, 0, "Waiting for agent requests", deadline)
+    open(os.path.join(root, "var", "hang-touch-once"), "w").close()
+    p = ask_cmd(root, *GOOD, wait=False)
+    buf, idx, _ = read_until(pid, fd, buf, idx, "Approve with Touch ID? [y/N] ", deadline)
+    os.write(fd, b"y\r")
+    buf, idx, _ = read_until(pid, fd, buf, idx, "Touch ID code", deadline)
+    time.sleep(1)
+    # What closing a Terminal window does: the shell hangs up the whole job.
+    os.killpg(pid, signal.SIGHUP)
+    os.close(fd)
+    start = time.time()
+    out, _ = p.communicate(timeout=30)
+    took = time.time() - start
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+    os.waitpid(pid, 0)
+    must(p.returncode == 75 and b"desk closed" in out, "agent was not told the desk went: %s %s" % (p.returncode, out))
+    must(took < 5, "the agent heard only after %.0fs" % took)
+
 if __name__ == "__main__":
     root, name = sys.argv[1], sys.argv[2]
     {"story": story, "signin": signin, "already": already, "setup": setup_refused,
@@ -1480,7 +1654,7 @@ if __name__ == "__main__":
      "farewell": farewell_menu, "clean-old": clean_old, "with": with_mail, "prompts": prompts,
      "hangup": hangup, "orphaned": orphaned, "owned-elsewhere": owned_elsewhere,
      "signin-gmail": signin_gmail, "login-cli": login_cli, "gmail-export": gmail_export,
-     "gmail-session": gmail_session, "desk": desk}[name](root)
+     "gmail-session": gmail_session, "desk": desk, "drafts": drafts, "desk-gone": desk_gone}[name](root)
 PY
   chmod 700 "$1"
 }
@@ -1579,6 +1753,18 @@ root="$ROOT"
 python3 "$root/drive.py" "$root" signin
 python3 "$root/drive.py" "$root" desk
 pass "agents: narrow asks only, the human approves each with Touch ID, sees results first, failures retried"
+
+make_root
+root="$ROOT"
+python3 "$root/drive.py" "$root" signin
+python3 "$root/drive.py" "$root" drafts
+pass "agents: drafts only, never a send; the human sees all of it, the reviewed bytes are attached"
+
+make_root
+root="$ROOT"
+python3 "$root/drive.py" "$root" signin
+python3 "$root/drive.py" "$root" desk-gone
+pass "a desk whose Terminal closes mid-request tells the agent at once"
 
 make_root
 root="$ROOT"

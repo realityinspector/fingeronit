@@ -31,7 +31,7 @@ TOUCH="$BIN/finger-touch"
 LIVE="$ROOT/var/live"
 INSTANCES="$ROOT/var/instances"
 DEFAULT_NAME="temp"
-FINGERONIT_VERSION="0.2.0"
+FINGERONIT_VERSION="0.3.0"
 SELF_MTIME="$(stat -f %m "$BIN/fingeronit" 2>/dev/null || printf 0)"
 EXAMPLE_SENDER="news@example.com"
 EXPORT_AUTO=0
@@ -57,6 +57,7 @@ ASKING=0
 ASK_CANCEL=0
 SECURITY="/usr/bin/security"
 JOB_PY="$ROOT/lib/job.py"
+DRAFT_PY="$ROOT/lib/draft.py"
 DESK_DIR="/private/tmp/fingeronit-desk.$(id -u)"
 TOUCH_CODE=""
 # The test harness copies fingeronit to /tmp/fingeronit-ux.* and may swap in stubs.
@@ -924,6 +925,7 @@ password), and nowhere else. Each instance is one provider.
                                    and lookups, you approve with Touch ID, the door
                                    shuts, you see the results, then decide to send
   fingeronit ask --help                for agents: how to ask for one narrow lookup
+  fingeronit draft --help              for agents: how to leave a draft (it never sends)
   fingeronit seal-live                 put a crashed session back in the seal
   fingeronit destroy [name]            delete that instance and its key
   fingeronit destroy --all             delete every instance, the key, and the binary
@@ -3149,6 +3151,7 @@ cmd_export_flags() {
 # and sends it only when you say so. One approval answers one request.
 
 job_py() { "$PYTHON3" -I "$JOB_PY" "$@"; }
+draft_py() { "$PYTHON3" -I "$DRAFT_PY" "$@"; }
 
 desk_dir_ok() {
   local d="$1" st
@@ -3164,7 +3167,12 @@ desk_alive() {
   started="${line#* }"
   [[ "$pid" =~ ^[0-9]+$ && "$pid" != "$line" ]] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
-  [[ "$(proc_started "$pid")" == "$started" ]]
+  [[ "$(proc_started "$pid")" == "$started" ]] || return 1
+  # The desk's heartbeat. A desk whose Terminal went away stops beating at once,
+  # even while it is stuck behind a Touch ID prompt nobody will answer.
+  local beat
+  beat="$(stat -f %m "$DESK_DIR/desk.beat" 2>/dev/null || printf 0)"
+  [[ $(( $(date +%s) - beat )) -le 8 ]]
 }
 
 cmd_ask_help() {
@@ -3201,8 +3209,9 @@ more days or threads than lockenv.cfg allows (90 days, 5 threads by default).
 JSON form: {"purpose": "...", "lookups": [{"from": "a@example.com",
   "about": ["invoice", "4471"], "days": 30, "max": 2, "want": "read"}]}
 
-Exit codes: 0 sent, 2 refused, 3 your human said no, 4 the lookup failed,
-75 no desk is open (ask your human to run: fingeronit desk), 124 timed out.
+Exit codes: 0 sent, 2 refused, 3 your human said no, 4 the mail service
+failed, 5 Touch ID was cancelled, 75 no desk is open (ask your human to run
+fingeronit-desk.sh), 124 timed out.
 The answer is JSON on stdout.
 EOF
 }
@@ -3217,7 +3226,7 @@ ask_out() {
 }
 
 cmd_ask() {
-  local wait=600 check_only=0 from_json=0 req job id out st=0 t=0 code
+  local wait=600 check_only=0 from_json=0 req job st=0
   local -a rest=()
   while [[ "$#" -gt 0 ]]; do
     case "$1" in
@@ -3259,6 +3268,12 @@ cmd_ask() {
     printf '\nNothing was sent. Run it again without --check to ask.\n'
     return 0
   fi
+  desk_send ask "$req" "$wait"
+}
+
+# Queue one checked request for the desk and wait for its answer.
+desk_send() {
+  local kind="$1" req="$2" wait="$3" id out t=0 code
   # A desk being restarted between two requests gets a few seconds to come back.
   while ! desk_ready && [[ "$t" -lt 5 ]]; do
     sleep 1
@@ -3266,13 +3281,13 @@ cmd_ask() {
   done
   t=0
   if ! desk_ready; then
-    ask_out "no desk is open. Ask your human to run: fingeronit desk (in their own Terminal), then ask again." 75
+    ask_out "no desk is open. Ask your human to run: fingeronit-desk.sh (in their own Terminal), then ask again." 75
     return
   fi
   id="$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')"
   # The desk checks the request again from scratch: what it shows you is what
   # it re-read, not what this side says it checked.
-  printf '{"waiter": %s, "job": %s}\n' "$$" "$req" > "$DESK_DIR/in/.$id.tmp"
+  printf '{"waiter": %s, "kind": "%s", "job": %s}\n' "$$" "$kind" "$req" > "$DESK_DIR/in/.$id.tmp"
   mv -f "$DESK_DIR/in/.$id.tmp" "$DESK_DIR/in/$id.json"
   printf 'fingeronit: asked your human (request %s). Waiting up to %ss for them to approve it with Touch ID.\n' "${id:0:6}" "$wait" >&2
   out="$DESK_DIR/out/$id.json"
@@ -3284,7 +3299,7 @@ cmd_ask() {
     fi
     if ! desk_alive; then
       rm -f "$DESK_DIR/in/$id.json"
-      ask_out "the desk closed before answering. Ask your human to run: fingeronit desk" 75
+      ask_out "the desk closed before answering. Ask your human to run: fingeronit-desk.sh" 75
       return
     fi
     sleep 1
@@ -3297,7 +3312,96 @@ cmd_ask() {
   return "$code"
 }
 
+cmd_draft_help() {
+  cat << 'EOF'
+fingeronit draft: leave an email in your human's HEY drafts. It never sends.
+
+  fingeronit draft --purpose "SENTENCE" --to ADDR [--to ADDR ...] [--cc ADDR ...]
+                   --subject "TEXT" --body-file PATH [--attach PATH ...]
+                   [--reply-to-thread ID] [--check] [--wait SECONDS]
+  fingeronit draft --json < request.json
+
+--purpose   one honest sentence. Your human reads it first.
+--to, --cc  full addresses, one per flag. No domains, wildcards or bcc.
+--subject   the subject. Leave it out with --reply-to-thread: a reply keeps
+            the thread's subject.
+--body-file the body, plain text or Markdown, read from a file.
+--attach    a file to attach. Only from folders your human listed in
+            agent_draft_folders (lockenv.cfg). Never a symlink, a hidden file,
+            or anything under ~/.config, ~/.ssh or the fingeronit folder.
+--reply-to-thread ID
+            make the draft a reply in a thread. Only an ID an approved ask
+            sent you in the last 30 days.
+--check     check the request and print what your human would see. Nothing is asked.
+
+Your human sees the purpose, To, Cc, Subject, the whole body, and each
+attachment's name, path, size and hash, then approves with Touch ID, edits the
+body, or says no. The files attached are copies taken when your human saw them.
+
+Limits (lockenv.cfg): 10 recipients, 20000 characters of body, 10 files,
+25 MB of files in all, 5 drafts an hour. Over the size limit, the refusal names
+the file that tipped it: offer a link to it instead.
+
+JSON form: {"purpose": "...", "to": ["a@example.com"], "cc": [],
+  "subject": "...", "body": "...", "attach": ["/full/path"], "reply_to_thread": "123"}
+
+Answer on success: {"ok": true, "draft_id": "...", "where": "HEY drafts",
+  "attachments": [{"name", "bytes", "sha256"}]}. No mail content comes back.
+
+Exit codes: 0 draft saved, 2 refused, 3 your human said no, 4 the mail service
+failed, 5 Touch ID was cancelled, 75 no desk is open, 124 timed out.
+EOF
+}
+
+cmd_draft() {
+  local wait=600 check_only=0 from_json=0 req job st=0
+  local -a rest=()
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      -h|--help) cmd_draft_help; return 0 ;;
+      --wait)
+        [[ "${2:-}" =~ ^[0-9]{1,4}$ && "$2" -ge 1 && "$2" -le 3600 ]] || { ask_out "--wait takes 1 to 3600 seconds" 2; return; }
+        wait="$2"
+        shift 2
+        ;;
+      --check) check_only=1; shift ;;
+      --json) from_json=1; shift ;;
+      *) rest+=("$1"); shift ;;
+    esac
+  done
+  [[ -f "$DRAFT_PY" ]] || { ask_out "lib/draft.py is missing" 4; return; }
+  set +e
+  if [[ "$from_json" -eq 1 ]]; then
+    [[ "${#rest[@]}" -eq 0 ]] || { set -e; ask_out "--json reads the whole request from stdin; give no other flags" 2; return; }
+    req="$(head -c 500000)"
+  else
+    req="$(draft_py from-args ${rest[@]+"${rest[@]}"})"
+    st=$?
+    if [[ "$st" -ne 0 ]]; then
+      set -e
+      printf '%s\n' "$req"
+      return 2
+    fi
+  fi
+  job="$(printf '%s' "$req" | draft_py check "$ROOT/lockenv.cfg")"
+  st=$?
+  set -e
+  if [[ "$st" -ne 0 ]]; then
+    printf '%s\n' "$job"
+    return 2
+  fi
+  if [[ "$check_only" -eq 1 ]]; then
+    printf 'Allowed so far. Your human would see:\n\n'
+    printf '%s' "$job" | draft_py describe
+    printf '\nThe desk also checks that a reply thread was sent to you, and the hourly limit.\n'
+    printf 'Nothing was sent. Run it again without --check to ask.\n'
+    return 0
+  fi
+  desk_send draft "$req" "$wait"
+}
+
 DESK_ON=0
+DESK_BEAT_PID=""
 DESK_NAME=""
 DESK_ANSWER=""
 
@@ -3319,18 +3423,39 @@ desk_open() {
   done
   # Answers nobody collected are mail. They do not outlive the desk that wrote them.
   find "$DESK_DIR/out" -type f -exec /bin/rm -f {} + 2>/dev/null || true
+  touch "$DESK_DIR/desk.beat"
   printf '%s %s\n' "$$" "$(proc_started "$$")" > "$DESK_DIR/desk.pid"
   DESK_ON=1
+  desk_beat "$$" < /dev/null > /dev/null 2>&1 &
+  DESK_BEAT_PID=$!
+}
+
+# Beats while the desk process lives and its Terminal is still there. Closing the
+# Terminal window hangs up the whole desk, this included. The desk itself may be
+# stuck behind a Touch ID prompt and cannot react, but this can, at once: the
+# beat stops, and every waiting agent hears the desk is gone.
+desk_beat() {
+  local desk="$1"
+  trap 'rm -f "$DESK_DIR/desk.beat"; exit 0' HUP TERM INT
+  while kill -0 "$desk" 2> /dev/null; do
+    touch "$DESK_DIR/desk.beat" 2> /dev/null || exit 0
+    sleep 1 &
+    wait $! || true
+  done
+  rm -f "$DESK_DIR/desk.beat"
 }
 
 desk_close() {
   [[ "${DESK_ON:-0}" -eq 1 ]] || return 0
   DESK_ON=0
-  rm -f "$DESK_DIR/desk.pid"
+  [[ -n "${DESK_BEAT_PID:-}" ]] && kill "$DESK_BEAT_PID" 2> /dev/null
+  DESK_BEAT_PID=""
+  rm -f "$DESK_DIR/desk.pid" "$DESK_DIR/desk.beat"
   local f
   for f in "$DESK_DIR"/out/* "$DESK_DIR"/out/.* "$DESK_DIR"/in/* "$DESK_DIR"/in/.*; do
     [[ -f "$f" ]] && shred_path "$f"
   done
+  [[ -d "$DESK_DIR/stage" ]] && shred_path "$DESK_DIR/stage"
   return 0
 }
 
@@ -3383,7 +3508,7 @@ desk_run() {
   local -a sargs
   work="$LIVE/desk"
   DESK_ANSWER=""
-  acquire "$name" || return 1
+  acquire "$name" || return 4
   mkdir -p "$work"
   chmod 700 "$work"
   printf '%s' "$job" > "$work/job.json"
@@ -3397,7 +3522,8 @@ desk_run() {
     shred_path "$work"
     close_door || exit 1
     printf 'fingeronit: the door stayed shut.\n' >&2
-    return 1
+    [[ "$st" -eq 77 ]] && return 5
+    return 4
   fi
   n="$(printf '%s' "$job" | job_py count)"
   i=0
@@ -3431,11 +3557,38 @@ desk_run() {
   shred_path "$work"
   close_door || exit 1
   printf 'The door is shut again.\n'
-  [[ -n "$DESK_ANSWER" ]]
+  [[ -n "$DESK_ANSWER" ]] || return 4
+}
+
+# Why an approved request did not run, for the human and for the agent.
+desk_failed_text() {
+  if [[ "$1" -eq 5 ]]; then
+    printf 'Touch ID was cancelled'
+  else
+    printf 'the mail service failed'
+  fi
+}
+
+# Thread ids sent to an agent. Only these may later be replied to in a draft.
+desk_note_shown() {
+  local file
+  file="$(instance_dir "$DESK_NAME")/desk-shown"
+  printf '%s' "$1" | "$PYTHON3" -I -c 'import json, sys, time
+now = int(time.time())
+try:
+    ans = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+for lk in ans.get("lookups", []):
+    for t in lk.get("threads", []):
+        tid = str(t.get("id", ""))
+        if tid.isdigit():
+            print(now, tid)' >> "$file" 2> /dev/null || true
+  chmod 600 "$file" 2> /dev/null || true
 }
 
 desk_take() {
-  local file="$DESK_DIR/in/$1" id="${1%.json}" raw waiter req job st yn
+  local file="$DESK_DIR/in/$1" id="${1%.json}" raw waiter req job st yn kind
   raw="$(head -c 70000 "$file" 2> /dev/null || true)"
   rm -f "$file"
   waiter="$(printf '%s' "$raw" | "$PYTHON3" -I -c 'import json,sys
@@ -3448,6 +3601,15 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
   # Nobody is waiting for it any more: drop it unseen.
   [[ "$waiter" =~ ^[0-9]+$ ]] && kill -0 "$waiter" 2> /dev/null || return 0
   req="$(printf '%s' "$raw" | "$PYTHON3" -I -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("job")))' 2> /dev/null || printf 'null')"
+  kind="$(printf '%s' "$raw" | "$PYTHON3" -I -c 'import json,sys; k = json.load(sys.stdin).get("kind", "ask"); print(k if k in ("ask", "draft") else "")' 2> /dev/null || true)"
+  if [[ "$kind" == draft ]]; then
+    desk_take_draft "$id" "$waiter" "$req"
+    return 0
+  fi
+  if [[ "$kind" != ask ]]; then
+    desk_reply "$id" 2 '{"ok": false, "refused": "unknown request kind"}'
+    return 0
+  fi
   set +e
   job="$(printf '%s' "$req" | job_py check "$ROOT/lockenv.cfg")"
   st=$?
@@ -3471,13 +3633,16 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
     return 0
   fi
   audit "$DESK_NAME" desk approved "$(printf '%s' "$job" | job_py reason -)"
-  until desk_run "$DESK_NAME" "$job"; do
+  while true; do
+    st=0
+    desk_run "$DESK_NAME" "$job" || st=$?
+    [[ "$st" -eq 0 ]] && break
     yn=""
     if kill -0 "$waiter" 2> /dev/null; then
-      ask yn "That did not run (Touch ID cancelled, or the mail service failed). Try again? [y/N] " || yn=""
+      ask yn "$(printf 'That did not run: %s. Try again? [y/N] ' "$(desk_failed_text "$st")")" || yn=""
     fi
     if [[ "$yn" != y && "$yn" != Y && "$yn" != yes ]]; then
-      desk_reply "$id" 4 '{"ok": false, "error": "the lookup did not run (Touch ID cancelled, or the mail service failed)"}'
+      desk_reply "$id" "$st" "$(printf '{"ok": false, "error": "the lookup did not run: %s"}' "$(desk_failed_text "$st")")"
       desk_waiting
       return 0
     fi
@@ -3490,6 +3655,7 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
   ask yn "Send this to the agent? [y/N] " || yn=""
   if [[ "$yn" == y || "$yn" == Y || "$yn" == yes ]]; then
     desk_reply "$id" 0 "$DESK_ANSWER"
+    desk_note_shown "$DESK_ANSWER"
     audit "$DESK_NAME" desk sent
     printf 'Sent.\n'
   else
@@ -3501,13 +3667,133 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
   desk_waiting
 }
 
+# Save one approved draft. Never retried: a second try could leave two drafts.
+DESK_DRAFT_OUT=""
+desk_run_draft() {
+  local name="$1" job="$2" reason st arg
+  local -a dargs=()
+  DESK_DRAFT_OUT=""
+  acquire "$name" || return 4
+  touch_code_new
+  reason="$(printf '%s' "$job" | draft_py reason "$TOUCH_CODE")"
+  set +e
+  open_sealed "$name" "$reason"
+  st=$?
+  set -e
+  if [[ "$st" -ne 0 ]]; then
+    close_door || exit 1
+    printf 'fingeronit: the door stayed shut.\n' >&2
+    [[ "$st" -eq 77 ]] && return 5
+    return 4
+  fi
+  while IFS= read -r -d '' arg; do
+    dargs+=("$arg")
+  done < <(printf '%s' "$job" | draft_py args)
+  mkdir -p "$LIVE/desk"
+  chmod 700 "$LIVE/desk"
+  # Belt and braces: whatever draft.py said, this only ever saves a draft.
+  case "${dargs[0]:-}" in compose|reply) ;; *) close_door || exit 1; return 4 ;; esac
+  [[ " ${dargs[*]:0:4} " == *" --draft "* ]] || { close_door || exit 1; return 4; }
+  set +e
+  run_hey mail "${dargs[@]}" > "$LIVE/desk/draft.json" 2> /dev/null
+  st=$?
+  set -e
+  if [[ "$st" -eq 0 ]]; then
+    DESK_DRAFT_OUT="$(printf '%s' "$job" | draft_py result "$LIVE/desk/draft.json")" || DESK_DRAFT_OUT=""
+  fi
+  shred_path "$LIVE/desk"
+  close_door || exit 1
+  printf 'The door is shut again.\n'
+  [[ -n "$DESK_DRAFT_OUT" ]] || return 4
+}
+
+desk_take_draft() {
+  local id="$1" waiter="$2" req="$3" job st yn dir stage edit
+  dir="$(instance_dir "$DESK_NAME")"
+  if [[ "$PROVIDER" != hey ]]; then
+    desk_reply "$id" 2 '{"ok": false, "refused": "drafts work with a HEY instance only"}'
+    printf '\nRefused a draft: this desk is for %s, and drafts are HEY only.\n' "$(provider_title)"
+    desk_waiting
+    return 0
+  fi
+  stage="$DESK_DIR/stage/$id"
+  [[ ! -L "$DESK_DIR/stage" ]] || { desk_reply "$id" 4 '{"ok": false, "error": "the desk staging folder is a link"}'; return 0; }
+  mkdir -p "$DESK_DIR/stage"
+  chmod 700 "$DESK_DIR/stage"
+  mkdir -m 700 "$stage"
+  set +e
+  job="$(printf '%s' "$req" | draft_py stage "$ROOT/lockenv.cfg" "$dir/desk-shown" "$dir/desk-drafts" "$stage")"
+  st=$?
+  set -e
+  if [[ "$st" -eq 0 ]] && keeper_installed && [[ "$(printf '%s' "$job" | "$PYTHON3" -I -c 'import json,sys; print(len(json.load(sys.stdin)["attach"]))')" != 0 ]]; then
+    job='{"ok": false, "refused": "attachments are not supported while the keeper is installed. Offer a link instead."}'
+    st=2
+  fi
+  if [[ "$st" -ne 0 ]]; then
+    shred_path "$stage"
+    desk_reply "$id" 2 "$job"
+    printf '\nRefused a draft that broke the rules. The agent was told why.\n'
+    desk_waiting
+    return 0
+  fi
+  while true; do
+    printf '\n\033[1mAn agent wants to leave a draft:\033[0m\n'
+    printf '%s' "$job" | draft_py describe
+    printf '\n'
+    yn=""
+    ask yn "Save this draft with Touch ID? [y = yes, e = edit the body, N = no] " || yn=""
+    [[ "$yn" == e || "$yn" == E ]] || break
+    edit="$DESK_DIR/stage/$id.edit.md"
+    printf '%s' "$job" | "$PYTHON3" -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)["body"])' > "$edit"
+    chmod 600 "$edit"
+    "${VISUAL:-${EDITOR:-vi}}" "$edit" < /dev/tty > /dev/tty || true
+    set +e
+    yn="$(printf '%s' "$job" | draft_py setbody "$edit" "$ROOT/lockenv.cfg")"
+    st=$?
+    set -e
+    shred_path "$edit"
+    if [[ "$st" -eq 0 ]]; then
+      job="$yn"
+      printf 'Body changed. Here it is again.\n'
+    else
+      printf 'That body was not kept: %s\n' "$yn"
+    fi
+  done
+  if [[ "$yn" != y && "$yn" != Y && "$yn" != yes ]]; then
+    shred_path "$stage"
+    desk_reply "$id" 3 '{"ok": false, "error": "your human said no"}'
+    audit "$DESK_NAME" desk draft-said-no "request=$id"
+    printf 'Said no. The agent was told.\n'
+    desk_waiting
+    return 0
+  fi
+  st=0
+  desk_run_draft "$DESK_NAME" "$job" || st=$?
+  shred_path "$stage"
+  if [[ "$st" -ne 0 ]]; then
+    desk_reply "$id" "$st" "$(printf '{"ok": false, "error": "no draft was saved: %s"}' "$(desk_failed_text "$st")")"
+    audit "$DESK_NAME" desk draft-failed "request=$id" "$(desk_failed_text "$st")"
+    printf 'No draft was saved: %s. The agent was told; it can ask again.\n' "$(desk_failed_text "$st")"
+    desk_waiting
+    return 0
+  fi
+  desk_reply "$id" 0 "$DESK_DRAFT_OUT"
+  printf '%s %s\n' "$(date +%s)" "$id" >> "$dir/desk-drafts"
+  chmod 600 "$dir/desk-drafts"
+  audit "$DESK_NAME" desk drafted "request=$id" "$(printf '%s' "$DESK_DRAFT_OUT" | "$PYTHON3" -I -c 'import json,sys; d = json.load(sys.stdin); print("draft=%s files=%d" % (d["draft_id"], len(d["attachments"])))')" \
+    "$(printf '%s' "$job" | draft_py reason -)"
+  printf 'Draft saved in HEY. It was not sent.\n'
+  DESK_DRAFT_OUT=""
+  desk_waiting
+}
+
 cmd_desk() {
   local name="$1" f key
   require_tty
   need_name "$name"
   provider_load "$name"
   need_tools
-  [[ -f "$JOB_PY" ]] || die "lib/job.py is missing"
+  [[ -f "$JOB_PY" && -f "$DRAFT_PY" ]] || die "lib/job.py or lib/draft.py is missing"
   [[ -f "$(instance_dir "$name")/sealed.box" ]] || die "instance $name has no seal. Sign in first: fingeronit login"
   DESK_NAME="$name"
   desk_open
@@ -3616,6 +3902,7 @@ main() {
     clean) printf 'Nothing else is left over from earlier sessions.\n' ;;
     login) cmd_login "$@" ;;
     ask) cmd_ask "$@" ;;
+    draft) cmd_draft "$@" ;;
     desk) cmd_desk "${1:-$DEFAULT_NAME}" ;;
     session) cmd_session "${1:-$DEFAULT_NAME}" ;;
     seal-live) cmd_seal_live ;;
