@@ -5,19 +5,26 @@ This directory is fingeronit: a Touch ID lock in front of a personal mail CLI (H
 ## Using it
 
 - **Get mail only through `bin/fingeronit ask`.** Each request names a purpose and up to 3 narrow lookups: one full address, a few topic words, a time window, a few threads. Your human approves it at `fingeronit desk` with Touch ID and sees the results before you do. Run `bin/fingeronit ask --help` for the rules, and `--check` to test a request without asking.
-- **Leave email only as a draft, through `bin/fingeronit draft`.** Your human reads the whole draft and its attachments at the desk and approves it with Touch ID. It never sends; your human sends it from HEY. Attachments come only from folders listed in `agent_draft_folders` in `lockenv.cfg`. Run `bin/fingeronit draft --help` for the rules.
+- **Leave email only as a draft, through `bin/fingeronit draft`.** Your human reads the whole draft and its attachments at the desk and approves it with Touch ID. It never sends; your human sends it from HEY. Run `bin/fingeronit draft --help` for the rules.
+  - Write the body to a file and pass `--body-file`. Run with `--check` first to see what your human will see.
+  - Attachments come only from folders your human listed in `agent_draft_folders` in `lockenv.cfg`. Never edit that file yourself; ask them. Over 25 MB, the refusal names the file that tipped it: link to it in the body instead.
+  - To reply, use `--reply-to-thread ID` with a thread id an approved `ask` sent you, and leave out `--subject`.
+  - You get back the draft id and each file's name, size and hash. No mail content.
+- **One request at a time.** Each command waits for your human (600 seconds by default, `--wait N` to change). Requests made meanwhile are queued.
 - **Ask for what the task needs, nothing more.** A refusal, a "no", or kept results are answers. Do not retry with a broader or reworded request to get around them.
-- **Exit code 5 means Touch ID was cancelled; 4 means the mail service failed.** Either way, you may ask once more, the same request.
-- **Exit code 75 means no desk is open.** Tell your human to run `./fingeronit-desk.sh` in their own Terminal.
+- **Do not add your own retries.** The desk already retries failed searches and thread reads, and offers your human a retry when Touch ID is cancelled or the login fails to open. It never retries a draft, so a draft is never saved twice.
+- **Exit codes:** 0 done, 2 refused (fix it, narrower), 3 your human said no (accept it), 4 the mail service failed (ask once more, the same request; then tell your human), 5 Touch ID was cancelled (ask your human before trying again), 124 timed out.
+- **Exit code 75 means no desk is open, or it closed while you waited** (you hear within seconds). Tell your human to run `./fingeronit-desk.sh` in their own Terminal.
 - **Setup you may run:** `bin/build`, `bin/fingeronit doctor`, `status`, `version`, `help`. Your human signs in (`./fingeronit`) and runs `sudo bin/install-keeper` themselves.
 
 ## Never
 
 - **Commands:** do not run any other `fingeronit` command, or `hey`, `gmail`, `finger-touch`, `finger-seal`, `libexec/hey`, `lib/providers/gmail.py`, or anything under `libexec/`.
 - **Files:** do not read `var/`, the desk queue under `/tmp/fingeronit-desk.*`, audit logs, sealed files, `~/fingeronit-export`, `~/.config/hey-cli`, or `~/.config/fingeronit-gmail`.
+- **Sending:** do not send mail, or ask your human to let you. Drafts are as far as you go.
 - **Approval:** do not approve anything on your human's behalf, type into their Terminal, or raise Touch ID prompts.
-- **Code:** do not edit fingeronit's files in a checkout your human uses for real mail.
+- **Code and settings:** do not edit fingeronit's files, including `lockenv.cfg`, in a checkout your human uses for real mail.
 
 ## Developing it
 
-Work in a separate clone. You may read and edit the source, including `lib/providers/` and `lib/job.py`, and run `bin/ux-test`. It uses stubs, a fake home and a fake keychain under `/tmp`, and ends with `ux-test ok`.
+Work in a separate clone. You may read and edit the source, including `lib/providers/`, `lib/job.py` and `lib/draft.py`, and run `bin/ux-test`. It uses stubs, a fake home and a fake keychain under `/tmp`, and ends with `ux-test ok`.
