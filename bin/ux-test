@@ -1586,6 +1586,10 @@ def desk(root):
     must(not os.path.exists(os.path.join(ddir, "in")), "--check queued something")
 
     state = {}
+    def open_fds():
+        pid = open(os.path.join(ddir, "desk.pid")).read().split()[0]
+        out = subprocess.run(["lsof", "-p", pid], capture_output=True, text=True).stdout
+        return len(out.splitlines())
     def waiting(root, slice_):
         must("only you can approve" in slice_ or "Waiting for agent requests" in slice_, "desk banner missing")
         must(not live_lock(root), "the desk opened the door before a request")
@@ -1610,6 +1614,7 @@ def desk(root):
         must(not live_lock(root) and not live_cred(root), "the door was open during review")
         must("Alpha note" in slice_, "the matching thread was not shown")
         must("trying again (2 of 3)" in slice_, "a failed search was not retried")
+        must("(stub: busy)" in slice_, "the desk did not say why the mail call failed")
         must(not os.path.exists(os.path.join(root, "var", "fail-search-once")), "the search never ran")
         for other in ("Beta note", "Gamma note", "Ancient note"):
             must(other not in slice_, other + " was in the results")
@@ -1632,6 +1637,12 @@ def desk(root):
         must(not os.listdir(os.path.join(ddir, "out")), "the answer was left behind")
         log = open(os.path.join(root, "var/instances/temp/audit.log")).read()
         must("desk approved" in log and "desk sent" in log, "the desk did not audit")
+        # An idle desk must not gain open files: one leaked pipe a second killed
+        # real desks with "Too many open files" after a few minutes.
+        before = open_fds()
+        time.sleep(6)
+        after = open_fds()
+        must(after <= before + 2, "an idle desk leaks open files: %d, then %d six seconds later" % (before, after))
         state["p"] = ask_cmd(root, *(GOOD[:5] + ["beta", "--days", "30"]), wait=False)
     def said_no(root, slice_):
         p = state["p"]

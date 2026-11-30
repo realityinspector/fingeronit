@@ -3648,11 +3648,16 @@ desk_close() {
 }
 
 # Old answers that no agent picked up within ten minutes are shredded.
+# A pipe, not < <(find): this runs every second, and bash 3.2 keeps each process
+# substitution's pipe open until the desk loop ends, one more per second, until
+# the desk dies of "Too many open files".
 desk_sweep_out() {
-  local f
-  while IFS= read -r -d '' f; do
-    shred_path "$f"
-  done < <(find "$DESK_DIR/out" -type f -mmin +10 -print0 2>/dev/null)
+  find "$DESK_DIR/out" -type f -mmin +10 -print0 2>/dev/null | {
+    local f
+    while IFS= read -r -d '' f; do
+      shred_path "$f"
+    done
+  }
 }
 
 desk_reply() {
@@ -3677,14 +3682,24 @@ desk_next() {
 # that comes right after another; a short wait and a second try gets it.
 DESK_TRIES=3
 desk_try() {
-  local dest="$1" n=1
+  local dest="$1" n=1 err why
   shift
+  err="$dest.err"
   while true; do
-    if run_hey "$@" > "$dest" 2> /dev/null; then
+    if run_hey "$@" > "$dest" 2> "$err"; then
+      shred_path "$err"
       return 0
     fi
-    [[ "$n" -lt "$DESK_TRIES" ]] || return 1
-    printf 'fingeronit: a mail call failed; trying again (%s of %s).\n' "$((n + 1))" "$DESK_TRIES" >&2
+    # Why it failed, for your eyes only: the last line the mail service or the
+    # keeper wrote, cut short. It never goes to the agent.
+    why="$(tr -d '\000-\010\013-\037' < "$err" 2> /dev/null | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c 1-160 || true)"
+    shred_path "$err"
+    [[ -n "$why" ]] || why="no reason given"
+    if [[ "$n" -ge "$DESK_TRIES" ]]; then
+      printf 'fingeronit: a mail call failed %s times: %s\n' "$DESK_TRIES" "$why" >&2
+      return 1
+    fi
+    printf 'fingeronit: a mail call failed (%s); trying again (%s of %s).\n' "$why" "$((n + 1))" "$DESK_TRIES" >&2
     sleep "$n"
     n=$((n + 1))
   done
