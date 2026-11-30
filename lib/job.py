@@ -201,17 +201,30 @@ def check_lookup(lk, n, lim):
                       "or --to ADDRESS (mail sent to them)")
     direction = have[0]
     addr = lk[direction]
-    if not isinstance(addr, str) or len(addr) > 254 or not ADDRESS.match(addr.strip()):
-        raise Refused(where + "--%s must be one full email address, like name@example.com "
-                      "(no wildcards, no bare domains)" % direction)
+    if not isinstance(addr, str) or len(addr) > 254:
+        raise Refused(where + "--%s must be one full email address, like name@example.com" % direction)
     addr = addr.strip().lower()
+    match = "address"
+    if not ADDRESS.match(addr):
+        # A whole domain: mail from any address at it. Only --from, because the
+        # desk checks each thread's senders, and it cannot check recipients.
+        if direction == "from" and DOMAIN.match(addr.lstrip("@")):
+            match, addr = "domain", addr.lstrip("@")
+        elif direction == "from":
+            raise Refused(where + "--from must be one full email address (name@example.com) "
+                          "or one domain (example.com); no wildcards")
+        else:
+            raise Refused(where + "--to must be one full email address, like name@example.com "
+                          "(a domain works only with --from)")
 
     about = lk.get("about")
+    if about is None and match == "domain":
+        about = []
     if isinstance(about, str):
         about = about.split()
-    if not isinstance(about, list) or not about:
+    if not isinstance(about, list) or (not about and match != "domain"):
         raise Refused(where + "say what it is about: --about \"one to six words\" "
-                      "(a person alone is too broad)")
+                      "(a person alone is too broad; a whole domain may leave it out)")
     words = []
     for w in about:
         if not isinstance(w, str):
@@ -247,8 +260,11 @@ def check_lookup(lk, n, lim):
     keep = lk.get("keep", "newest")
     if keep not in ("newest", "oldest"):
         raise Refused(where + "keep is newest (the end of each thread, the default) or oldest")
-    return {"dir": direction, "address": addr, "about": words,
-            "days": days, "max": cap, "want": want, "keep": keep}
+    out = {"dir": direction, "address": addr, "about": words,
+           "days": days, "max": cap, "want": want, "keep": keep}
+    if match == "domain":
+        out["match"] = "domain"
+    return out
 
 
 def check(req, lim):
@@ -439,8 +455,9 @@ def reason(job, code):
         if len(job["lookups"]) > 1:
             s += ", +%d more" % (len(job["lookups"]) - 1)
         return s[:200]
-    s = "[%s] agent lookup: %s %s about %s, %dd, %d max" % (
-        code, first["dir"], first["address"], " ".join(first["about"]),
+    s = "[%s] agent lookup: %s %s%s about %s, %dd, %d max" % (
+        code, first["dir"], "domain " if first.get("match") == "domain" else "",
+        first["address"], " ".join(first["about"]) or "anything",
         first["days"], first["max"])
     if len(job["lookups"]) > 1:
         s += ", +%d more" % (len(job["lookups"]) - 1)

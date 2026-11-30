@@ -850,11 +850,10 @@ def version_cmd(root):
 
 def damaged_door(root):
     steps = [
-        {"wait": "Type DISCARD to throw the open copy away: ", "check": lambda root, sl: (
+        {"wait": "Discarded. The door is shut", "check": lambda root, sl: (
             must("lost its credentials" in sl, "the keeper's reason was not shown: " + sl),
             must("Your seal for temp is untouched" in sl, "the seal was not said to be safe"),
-        ), "send": "DISCARD\r"},
-        {"wait": "Discarded. The door is shut"},
+        )},
     ]
     code, all_text = drive(root, ["seal-live"], steps, 20)
     must(code == 0, "seal-live exit %s: %s" % (code, all_text[-500:]))
@@ -1560,8 +1559,10 @@ def desk(root):
           "--about", "alpha", "--days", "30"], "asks for too much"),
         (["--purpose", "Find the alpha note News sent me", "--from", "*@example.com",
           "--about", "alpha", "--days", "30"], "full email address"),
-        (["--purpose", "Find the alpha note News sent me", "--from", "example.com",
-          "--about", "alpha", "--days", "30"], "full email address"),
+        (["--purpose", "Find the alpha note News sent me", "--to", "example.com",
+          "--about", "alpha", "--days", "30"], "a domain works only with --from"),
+        (["--purpose", "Find the alpha note News sent me", "--from", "example",
+          "--about", "alpha", "--days", "30"], "or one domain"),
         (["--purpose", "Find the alpha note News sent me", "--from", "news@example.com",
           "--days", "30"], "say what it is about"),
         (["--purpose", "Find the alpha note News sent me", "--from", "news@example.com",
@@ -1595,6 +1596,11 @@ def desk(root):
     must(code == 0 and "Your human would read" in out and "news@example.com" in out,
          "ask --check: %s %s" % (code, out))
     must(not os.path.exists(os.path.join(ddir, "in")), "--check queued something")
+    # A whole domain, --from only; the topic may be left out, and the human is told.
+    code, out, _ = ask_cmd(root, "--check", "--purpose", "Log the city's replies about the permit",
+                           "--from", "@Example.com", "--days", "30")
+    must(code == 0 and "mail from any address at example.com, last 30 days" in out,
+         "a domain lookup was not allowed or not shown as one: %s %s" % (code, out))
 
     state = {}
     def open_fds():

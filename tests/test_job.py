@@ -48,9 +48,39 @@ class CheckTests(unittest.TestCase):
             job.from_args(base + ["--full", "--clean"])
 
     def test_address_is_one_full_address(self):
-        for bad in ["acme.example", "*@acme.example", "@acme.example", "a@b", "a b@c.d",
-                    "a@b.c,d@e.f", "from:a@b.c"]:
+        for bad in ["*@acme.example", "a@b", "a b@c.d", "a@b.c,d@e.f", "from:a@b.c", "acme",
+                    "*.acme.example"]:
             self.refused(req(lookup(**{"from": bad})), "full email address")
+        for bad in ["acme.example", "@acme.example", "a@b"]:
+            r = lookup(to=bad)
+            del r["from"]
+            self.refused(req(r), "full email address")
+
+    def test_from_a_whole_domain(self):
+        for dom in ["acme.example", "@Acme.Example"]:
+            lk = job.check(req(lookup(**{"from": dom})), LIM)["lookups"][0]
+            self.assertEqual((lk["address"], lk["match"]), ("acme.example", "domain"))
+        # The topic may be left out for a domain, never for one address.
+        r = lookup(**{"from": "acme.example"})
+        del r["about"]
+        lk = job.check(req(r), LIM)["lookups"][0]
+        self.assertEqual(lk["about"], [])
+        self.assertIn("from any address at acme.example", job.one_line(lk))
+        self.refused(req(lookup(about=[])), "say what it is about")
+        # Filler words are still refused, and the limits still hold.
+        self.refused(req(lookup(**{"from": "acme.example", "about": ["all"]})), "says nothing")
+        self.refused(req(lookup(**{"from": "acme.example", "days": 3000})), "--days must be")
+        # The desk keeps only threads really sent from the domain.
+        now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+        rows = [{"topic_id": 1, "subject": "a", "messages": [
+                    {"creator": {"email_address": "x@acme.example"}, "created_at": "2026-11-29T00:00:00Z"}]},
+                {"topic_id": 2, "subject": "b", "messages": [
+                    {"creator": {"email_address": "x@notacme.example"}, "created_at": "2026-11-29T00:00:00Z"}]},
+                {"topic_id": 3, "subject": "c", "messages": [
+                    {"creator": {"email_address": "y@mail.acme.example"}, "created_at": "2026-11-29T00:00:00Z"}]}]
+        job_ = {"lookups": [lk]}
+        kept, _ = job.pick(job_, 0, json.dumps(rows), now)
+        self.assertEqual(sorted(r[1] for r in kept), ["1", "3"])
 
     def test_exactly_one_person(self):
         self.refused(req({"about": ["invoice"], "days": 3}), "exactly one person")

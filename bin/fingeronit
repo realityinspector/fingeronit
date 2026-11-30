@@ -1424,16 +1424,10 @@ cmd_seal_live() {
     # A reseal cut short can leave the door's key shredded: what the keeper holds
     # can never be sealed again. Your seal is untouched (a new one is written only
     # after a clean close), so the way out is to throw the open copy away.
-    local word=""
     printf '\nThe open login cannot be sealed (see above). A reseal cut short leaves its key damaged.\n' >&2
     printf 'Your seal for %s is untouched and still holds the login from before.\n' "${name:-this instance}" >&2
-    printf 'Throwing the open copy away shuts the door; the next Touch ID opens your seal.\n' >&2
+    printf 'Throwing the open copy away; the next Touch ID opens your seal.\n' >&2
     printf 'If that login has since expired, sign in again: ./fingeronit.sh setup\n' >&2
-    ask word "Type DISCARD to throw the open copy away: " || word=""
-    if [[ "$word" != DISCARD ]]; then
-      fail "left it alone. The keeper still holds the login." || return
-      return
-    fi
     keeper wipe > /dev/null 2>&1 || true
     if keeper_is_open; then
       fail "the keeper would not let go of the open copy" || return
@@ -3278,13 +3272,15 @@ cmd_ask_help() {
   cat <<EOF
 fingeronit ask — for agents. Ask your human for one narrow mail lookup.
 
-  fingeronit ask --purpose "SENTENCE" (--from ADDR | --to ADDR) --about "WORDS"
+  fingeronit ask --purpose "SENTENCE" (--from ADDR|DOMAIN | --to ADDR) [--about "WORDS"]
                  --days N [--max N] [--read [--newest | --oldest]]
                  [--then ...next lookup...] [--chars N] [--full] [--check] [--wait SECONDS]
   fingeronit ask --json < request.json   (add "clean": false for --full)
 
 Every lookup names one full address, one to six words about the topic, and a
-time window. --from is mail that address sent; --to is mail sent to it. You get
+time window. --from is mail that address sent; --to is mail sent to it.
+--from may instead name one domain (example.com): mail from any address at it.
+A domain lookup may leave out --about; your human sees it is a whole domain. You get
 up to --max threads (default 3): date, sender and subject, plus the text with
 --read. --then starts another lookup in the same request (3 at most), for the
 same purpose.
@@ -3311,8 +3307,8 @@ not in the thread is kept. Your budget goes to new words.
 --check only checks the request and prints what your human would read.
 --wait is how long to wait for them (default 600 seconds).
 
-Refused: no purpose, a purpose that asks for everything, a domain or wildcard
-instead of an address, filler words like "all" or "email", search operators,
+Refused: no purpose, a purpose that asks for everything (say what the mail is
+for, not "all mail from"), a wildcard, a domain with --to, filler words like "all" or "email", search operators,
 more days or threads than lockenv.cfg allows (90 days, 5 threads by default).
 
 JSON form: {"purpose": "...", "lookups": [{"from": "a@example.com",
