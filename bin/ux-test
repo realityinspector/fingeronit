@@ -848,6 +848,17 @@ def version_cmd(root):
     must("hey version stub" in all_text, "direct version failed")
     must(not live_lock(root), "direct version opened the door")
 
+def damaged_door(root):
+    steps = [
+        {"wait": "Type DISCARD to throw the open copy away: ", "check": lambda root, sl: (
+            must("lost its credentials" in sl, "the keeper's reason was not shown: " + sl),
+            must("Your seal for temp is untouched" in sl, "the seal was not said to be safe"),
+        ), "send": "DISCARD\r"},
+        {"wait": "Discarded. The door is shut"},
+    ]
+    code, all_text = drive(root, ["seal-live"], steps, 20)
+    must(code == 0, "seal-live exit %s: %s" % (code, all_text[-500:]))
+
 def stale(root):
     steps = [
         {"wait": "Choose:", "check": lambda root, sl: (
@@ -2087,7 +2098,7 @@ def nudge(root):
 if __name__ == "__main__":
     root, name = sys.argv[1], sys.argv[2]
     {"story": story, "signin": signin, "already": already, "setup": setup_refused,
-     "version": version_cmd, "stale": stale, "other": other,
+     "version": version_cmd, "stale": stale, "damaged-door": damaged_door, "other": other,
      "export": export_pick, "export-all": export_all, "inside": inside,
      "autopilot": autopilot, "nobody": nobody, "two": two_senders,
      "idle-session": idle_session, "idle-picker": idle_picker, "crash": crash,
@@ -2251,6 +2262,28 @@ python3 "$root/drive.py" "$root" stale
 tail -c +9 "$root/var/instances/temp/sealed.box" | tar -xzO hey-cli/credentials.json | grep -q '"fresh":true' \
   || { printf 'ux-test: the reseal did not save what the keeper held\n' >&2; exit 1; }
 pass "a crashed session must be resealed before quit, and the keeper's copy is what gets sealed"
+
+make_root
+root="$ROOT"
+door="$root/var/live/keeper/door"
+mkdir -p "$root/var/live/lock" "$door/xdg/hey-cli" "$door/pids" "$root/var/instances/temp"
+printf '%s\n' "$dead" > "$root/var/live/lock/pid"
+printf '%s\n' temp > "$root/var/live/lock/instance"
+printf '%s\n' /dev/ttys000 > "$root/var/live/lock/tty"
+# A reseal cut short: the door is half-shredded and can never be sealed.
+# (The stub finger-seal takes any key, so it is the lost credentials that refuse here.)
+dd if=/dev/urandom of="$door/key" bs=4096 count=1 2>/dev/null
+printf 'temp\n' > "$door/instance"
+printf '/dev/ttys000\n' > "$door/tty"
+printf 'deadbeef\n' > "$door/ticket"
+printf 'FINGER1\0old\n' > "$root/var/instances/temp/sealed.box"
+cp "$root/var/instances/temp/sealed.box" "$root/sealed.before"
+python3 "$root/drive.py" "$root" damaged-door
+[[ ! -e "$door" ]] || { printf 'ux-test: the damaged door survived the discard\n' >&2; exit 1; }
+[[ ! -e "$root/var/live/lock" ]] || { printf 'ux-test: the discard left the lock\n' >&2; exit 1; }
+cmp -s "$root/sealed.before" "$root/var/instances/temp/sealed.box" \
+  || { printf 'ux-test: the discard touched the seal\n' >&2; exit 1; }
+pass "a door whose key a cut-short reseal shredded can be discarded, and the seal stays as it was"
 
 make_root
 root="$ROOT"

@@ -638,7 +638,11 @@ picker_restore() {
 
 cleanup() {
   local status=$?
-  trap - EXIT INT TERM HUP
+  # Ctrl-C and a hangup are ignored until the door is resealed, here and in the
+  # keeper started below (an ignored signal is inherited). A second Ctrl-C used
+  # to kill both halfway through the reseal and leave the door's key shredded.
+  trap - EXIT TERM
+  trap '' INT HUP
   picker_restore
   close_door || status=1
   desk_close || true
@@ -1416,8 +1420,31 @@ cmd_seal_live() {
     fail "nothing is sitting open" || return
     return
   fi
-  if keeper_is_open; then
-    keeper_reseal "$name" || { fail "reseal failed. The keeper still holds the login." || return; return; }
+  if keeper_is_open && ! keeper_reseal "$name"; then
+    # A reseal cut short can leave the door's key shredded: what the keeper holds
+    # can never be sealed again. Your seal is untouched (a new one is written only
+    # after a clean close), so the way out is to throw the open copy away.
+    local word=""
+    printf '\nThe open login cannot be sealed (see above). A reseal cut short leaves its key damaged.\n' >&2
+    printf 'Your seal for %s is untouched and still holds the login from before.\n' "${name:-this instance}" >&2
+    printf 'Throwing the open copy away shuts the door; the next Touch ID opens your seal.\n' >&2
+    printf 'If that login has since expired, sign in again: ./fingeronit.sh setup\n' >&2
+    ask word "Type DISCARD to throw the open copy away: " || word=""
+    if [[ "$word" != DISCARD ]]; then
+      fail "left it alone. The keeper still holds the login." || return
+      return
+    fi
+    keeper wipe > /dev/null 2>&1 || true
+    if keeper_is_open; then
+      fail "the keeper would not let go of the open copy" || return
+      return
+    fi
+    [[ -n "$name" ]] && audit "$name" seal-live discarded-damaged-door
+    CLEAN_LIVE=0
+    clear_live
+    KEEPER_ORPHAN=0
+    printf 'Discarded. The door is shut; your seal is as it was.\n' >&2
+    return 0
   fi
   CLEAN_LIVE=0
   clear_live

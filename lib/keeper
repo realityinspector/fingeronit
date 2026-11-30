@@ -375,6 +375,9 @@ verb_close() {
   shred_path "$tgz"
   printf '%s\n' "$hash"
   cat "$box"
+  # Not open any more before anything is shredded: a door cut short below is a
+  # half-made one (verb_open clears it), never an open door with a shredded key.
+  rm -f "$DOOR/ticket"
   shred_path "$DOOR"
 }
 
