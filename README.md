@@ -101,7 +101,7 @@ Through the keeper, `gmail` may do only: `search`, `thread read`, `attachment li
 | `fingeronit ask ...` | For agents: one narrow lookup, waiting on your approval. `--help` lists the rules. |
 | `fingeronit draft ...` | For agents: one HEY draft, with attachments, waiting on your approval. It never sends. |
 | `fingeronit sent --draft-id ID` | For agents: was a draft fingeronit saved later sent? Waits on your approval; returns a state and a time, no mail. |
-| `fingeronit seal-live` | Puts a crashed session's login back in the seal. |
+| `fingeronit seal-live` | Puts a crashed session's login back in the seal. If that login can no longer be sealed (a reseal cut short damaged its key), it throws the open copy away and leaves your seal as it was. |
 | `fingeronit clean` | Shreds scratch that an abandoned session left behind. This also happens on its own at start. |
 | `fingeronit clean-old` | HEY only: removes an older HEY CLI login (`~/.config/hey-cli` and the keychain item `hey`) after you type REMOVE. |
 | `fingeronit destroy [--all]` | Shreds a seal and its key, or everything. |
@@ -227,7 +227,7 @@ bin/fingeronit sent --draft-id 777
 - **Your settings, not the agent's.** `desk_nudge` (`both`, `notify`, `bell` or `off`), `desk_nudge_minutes` (3; 0 means no repeats) and `desk_nudge_final_seconds` (60; 0 means no last call) in `lockenv.cfg` or `lockenv.local.cfg`. A desk that is open picks up an edit within seconds. No request can set them. The only thing a request supplies is its own `--wait`, which times the last nudge.
 - **The agent hears whether you saw it.** When a request times out (exit 124) its JSON says `"desk_saw_it": true` (the desk showed it to you and nobody answered) or `false` (the desk never showed it: busy with another request, or not being watched). That is all the desk can know; it cannot tell "away" from "ignored".
 
-**Failures.** A search or thread read that fails is retried twice by itself. If Touch ID is cancelled or the door will not open, the desk asks whether to try the same request again. A draft is never retried on its own, so you never get two copies.
+**Failures.** A search or thread read that fails is retried twice by itself, and each retry line shows you why it failed (the mail service's or keeper's last line; it never goes to the agent). If Touch ID is cancelled or the door will not open, the desk asks whether to try the same request again. A draft is never retried on its own, so you never get two copies.
 
 **Know the limit.** fingeronit can stop an agent that only uses `fingeronit ask`. It cannot stop an agent that rewrites fingeronit's own files, or your shell, before you run the desk, because that agent runs as you. Two defenses:
 
@@ -255,7 +255,7 @@ This is one padlock, not a regulated control.
 2. `finger-touch` decrypts the sealed login and streams it, with the key, straight into the keeper. Nothing secret is written to a file on your side.
 3. The keeper unpacks the login (only the active provider's config dir is allowed in the archive) where only it can read it, and hands back a ticket. `hey` or `gmail.py` runs through the keeper with that ticket, from that terminal.
 4. When the command, session or idle timer ends, the keeper reseals the login with the same key and shreds the open copy. A login is only sealed back if it was opened with this box's own key.
-5. A watchdog reseals if fingeronit is killed. If a crash still leaves scratch behind, fingeronit shreds it on the next start, once no door is open.
+5. A watchdog reseals if fingeronit is killed. Ctrl-C and a hangup are ignored while the door reseals, so a second Ctrl-C cannot cut it short. If a crash still leaves scratch behind, fingeronit shreds it on the next start, once no door is open.
 
 ### An older HEY CLI login
 
