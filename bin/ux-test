@@ -1564,8 +1564,6 @@ def desk(root):
         (["--purpose", "Find the alpha note News sent me", "--from", "example",
           "--about", "alpha", "--days", "30"], "or one domain"),
         (["--purpose", "Find the alpha note News sent me", "--from", "news@example.com",
-          "--days", "30"], "say what it is about"),
-        (["--purpose", "Find the alpha note News sent me", "--from", "news@example.com",
           "--about", "all subjects", "--days", "30"], "says nothing about the topic"),
         (["--purpose", "Find the alpha note News sent me", "--from", "news@example.com",
           "--about", "alpha"], "--days N is required"),
@@ -1599,8 +1597,12 @@ def desk(root):
     # A whole domain, --from only; the topic may be left out, and the human is told.
     code, out, _ = ask_cmd(root, "--check", "--purpose", "Log the city's replies about the permit",
                            "--from", "@Example.com", "--days", "30")
-    must(code == 0 and "mail from any address at example.com, last 30 days" in out,
+    must(code == 0 and "mail from any address at example.com, any topic, last 30 days" in out,
          "a domain lookup was not allowed or not shown as one: %s %s" % (code, out))
+    code, out, _ = ask_cmd(root, "--check", "--purpose", "Log all emails from News this month",
+                           "--from", "news@example.com", "--days", "30")
+    must(code == 0 and "mail from news@example.com, any topic, last 30 days" in out,
+         "all mail from one address was not allowed: %s %s" % (code, out))
 
     state = {}
     def open_fds():

@@ -161,7 +161,8 @@ Point an agent at this repo and say "set it up and use it". The agent can build 
 **What an agent may ask for.** A request is wrapped so it cannot grow:
 
 - **Every lookup is narrow.**
-  - One full address: `--from` (mail they sent) or `--to` (mail sent to them). `--from` may name one domain instead (`--from example.com`: mail from any address there, topic words optional); the desk shows it as a whole domain. Wildcards, and a domain with `--to`, are refused.
+  - One full address: `--from` (mail they sent) or `--to` (mail sent to them). `--from` may name one domain instead (`--from example.com`: mail from any address there); the desk shows it as a whole domain. Wildcards, and a domain with `--to`, are refused.
+  - Topic words (`--about`) are optional. Without them a lookup is all mail from (or to) that address or domain in the window, up to the thread cap; the desk says "any topic".
   - One to six words about the topic. Filler such as "all", "email" or "subject", and search operators, are refused.
   - A time window: `--days`, 90 at most.
   - A cap: `--max` threads, 5 at most, default 3.

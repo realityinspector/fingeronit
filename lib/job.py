@@ -64,9 +64,10 @@ stuff things latest recent new old
 """.split())
 
 # A purpose that asks for everything is refused, whatever the lookups say.
+# "All mail from one person" is fine: every lookup names one address or domain,
+# and the window and thread cap still hold. Anyone, or the whole mailbox, is not.
 BROAD = [
-    re.compile(r"\b(all|every|each|entire|whole|any)\b[^.]{0,40}\b(mail|mails|email|emails|"
-               r"messages?|threads?|inbox|subjects?|senders?|contacts?|correspondence|history)\b", re.I),
+    re.compile(r"\b(from|to|by|with)\s+(anyone|everyone|anybody|everybody|all\s+senders)\b", re.I),
     re.compile(r"\b(everything|dump|export|back ?up|archive|scrape|crawl|harvest|bulk)\b", re.I),
     re.compile(r"\b(list|show|read|get|fetch)\b[^.]{0,20}\b(my|the)\s+(inbox|mailbox|mail|email)\b", re.I),
     re.compile(r"\bever\b", re.I),
@@ -217,14 +218,15 @@ def check_lookup(lk, n, lim):
             raise Refused(where + "--to must be one full email address, like name@example.com "
                           "(a domain works only with --from)")
 
+    # Topic words narrow a lookup; without them it is all mail from (or to) that
+    # address or domain inside the window, up to the thread cap.
     about = lk.get("about")
-    if about is None and match == "domain":
+    if about is None:
         about = []
     if isinstance(about, str):
         about = about.split()
-    if not isinstance(about, list) or (not about and match != "domain"):
-        raise Refused(where + "say what it is about: --about \"one to six words\" "
-                      "(a person alone is too broad; a whole domain may leave it out)")
+    if not isinstance(about, list):
+        raise Refused(where + "--about must be words")
     words = []
     for w in about:
         if not isinstance(w, str):
@@ -429,7 +431,7 @@ def one_line(lk):
         what = "date, sender, subject"
     else:
         what = "date, sender, subject, and text (%s part kept)" % lk.get("keep", "newest")
-    about = ' about "%s"' % " ".join(lk["about"]) if lk["about"] else ""
+    about = ' about "%s"' % " ".join(lk["about"]) if lk["about"] else (", any topic" if match in ("address", "domain") else "")
     return 'mail %s%s, last %d days, up to %d thread%s: %s' % (
         who, about, lk["days"], lk["max"], "" if lk["max"] == 1 else "s", what)
 

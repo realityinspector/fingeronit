@@ -60,13 +60,12 @@ class CheckTests(unittest.TestCase):
         for dom in ["acme.example", "@Acme.Example"]:
             lk = job.check(req(lookup(**{"from": dom})), LIM)["lookups"][0]
             self.assertEqual((lk["address"], lk["match"]), ("acme.example", "domain"))
-        # The topic may be left out for a domain, never for one address.
+        # The topic may be left out.
         r = lookup(**{"from": "acme.example"})
         del r["about"]
         lk = job.check(req(r), LIM)["lookups"][0]
         self.assertEqual(lk["about"], [])
-        self.assertIn("from any address at acme.example", job.one_line(lk))
-        self.refused(req(lookup(about=[])), "say what it is about")
+        self.assertIn("from any address at acme.example, any topic", job.one_line(lk))
         # Filler words are still refused, and the limits still hold.
         self.refused(req(lookup(**{"from": "acme.example", "about": ["all"]})), "says nothing")
         self.refused(req(lookup(**{"from": "acme.example", "days": 3000})), "--days must be")
@@ -86,8 +85,16 @@ class CheckTests(unittest.TestCase):
         self.refused(req({"about": ["invoice"], "days": 3}), "exactly one person")
         self.refused(req(lookup(to="x@y.example")), "exactly one person")
 
+    def test_all_mail_from_one_address(self):
+        for about in ([], None):
+            r = lookup(about=about) if about is not None else {k: v for k, v in lookup().items() if k != "about"}
+            lk = job.check(req(r, purpose="Log all emails from Acme billing this month"), LIM)["lookups"][0]
+            self.assertEqual(lk["about"], [])
+            self.assertIn("mail from billing@acme.example, any topic, last 30 days", job.one_line(lk))
+        r = {"to": "billing@acme.example", "days": 30}
+        self.assertEqual(job.check(req(r), LIM)["lookups"][0]["about"], [])
+
     def test_words(self):
-        self.refused(req(lookup(about=[])), "say what it is about")
         self.refused(req(lookup(about=["all"])), "says nothing")
         self.refused(req(lookup(about=["subjects"])), "says nothing")
         self.refused(req(lookup(about=["in:inbox"])), "plain word")
@@ -109,6 +116,7 @@ class CheckTests(unittest.TestCase):
         self.refused(req(purpose=None), "--purpose")
         self.refused(req(purpose="short"), "too short")
         for broad in ["Show me all emails from anyone", "List every subject in my inbox",
+                      "Summarize mail to everyone this week",
                       "Export everything so I can search it", "Read my inbox for anything useful",
                       "What has Acme ever sent me about money"]:
             self.refused(req(purpose=broad), "asks for too much")

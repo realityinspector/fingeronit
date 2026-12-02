@@ -3277,10 +3277,11 @@ fingeronit ask — for agents. Ask your human for one narrow mail lookup.
                  [--then ...next lookup...] [--chars N] [--full] [--check] [--wait SECONDS]
   fingeronit ask --json < request.json   (add "clean": false for --full)
 
-Every lookup names one full address, one to six words about the topic, and a
-time window. --from is mail that address sent; --to is mail sent to it.
---from may instead name one domain (example.com): mail from any address at it.
-A domain lookup may leave out --about; your human sees it is a whole domain. You get
+Every lookup names one full address and a time window. --from is mail that
+address sent; --to is mail sent to it. --from may instead name one domain
+(example.com): mail from any address at it. --about "one to six words" narrows
+a lookup to a topic; leave it out for all mail from (or to) that address or
+domain in the window. Your human sees which it is. You get
 up to --max threads (default 3): date, sender and subject, plus the text with
 --read. --then starts another lookup in the same request (3 at most), for the
 same purpose.
@@ -3307,8 +3308,8 @@ not in the thread is kept. Your budget goes to new words.
 --check only checks the request and prints what your human would read.
 --wait is how long to wait for them (default 600 seconds).
 
-Refused: no purpose, a purpose that asks for everything (say what the mail is
-for, not "all mail from"), a wildcard, a domain with --to, filler words like "all" or "email", search operators,
+Refused: no purpose, a purpose that asks for mail from anyone or the whole
+mailbox, a wildcard, a domain with --to, filler words like "all" or "email", search operators,
 more days or threads than lockenv.cfg allows (90 days, 5 threads by default).
 
 JSON form: {"purpose": "...", "lookups": [{"from": "a@example.com",
