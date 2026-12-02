@@ -100,6 +100,7 @@ Through the keeper, `gmail` may do only: `search`, `thread read`, `attachment li
 | `fingeronit desk [NAME]` | Lets agents ask. You approve each request with Touch ID, then choose whether its results go to the agent. |
 | `fingeronit ask ...` | For agents: one narrow lookup, waiting on your approval. `--help` lists the rules. |
 | `fingeronit draft ...` | For agents: one HEY draft, with attachments, waiting on your approval. It never sends. |
+| `fingeronit attachments --thread ID` | For agents: the attachments of a thread an approved ask sent them. Waits on your approval; you see each file before it goes. |
 | `fingeronit sent --draft-id ID` | For agents: was a draft fingeronit saved later sent? Waits on your approval; returns a state and a time, no mail. |
 | `fingeronit seal-live` | Puts a crashed session's login back in the seal. If that login can no longer be sealed (a reseal cut short damaged its key), it throws the open copy away and leaves your seal as it was. |
 | `fingeronit clean` | Shreds scratch that an abandoned session left behind. This also happens on its own at start. |
@@ -156,7 +157,7 @@ Point an agent at this repo and say "set it up and use it". The agent can build 
    ```
 
 4. **You decide, twice.** The desk shows the purpose and each lookup in plain words. `y` raises Touch ID with a four-letter code that the desk also shows. The door opens for that request alone, runs only its searches, and shuts. Then you see each thread's date, sender and subject, and choose whether it goes to the agent.
-5. **The agent gets JSON:** each thread's id, date, sender and subject, plus text with `--read`. Attachments never go to agents.
+5. **The agent gets JSON:** each thread's id, date, sender and subject, plus text with `--read`. Attachments are not included; the agent asks for them separately (below).
 
 **What an agent may ask for.** A request is wrapped so it cannot grow:
 
@@ -222,9 +223,19 @@ bin/fingeronit sent --draft-id 777
 | 75 | No desk is open, or it closed mid-request. The agent hears within seconds. |
 | 124 | Timed out. |
 
+**Attachments for agents.** An agent asks for the files of one thread:
+
+```sh
+bin/fingeronit attachments --purpose "Read the signed lease Christine attached" --thread 123456
+```
+
+- **Only a thread the agent was already shown.** The thread id must come from an ask you approved and sent in the last 30 days. Any other id is refused before you are asked.
+- **You decide, twice.** The desk shows the purpose and the thread; `y` raises Touch ID. The door opens, the desk saves that thread's attachments into a private folder, and the door shuts. Then you see each file's name, size and hash and choose whether they go to the agent.
+- **Where they land.** On yes, the files are copied to `~/fingeronit-attachments/THREAD-ID/` (mode 700) and the agent gets their paths, sizes and hashes. On no, the review copy is shredded. The same bytes attached twice come once; at most 50 files. Delete that folder whenever you like.
+
 **Nudges.** A desk left open in another window is easy to miss, so it nudges you while a request waits: a macOS notification (`terminal-notifier` if installed, else `osascript`) and the terminal bell. It nudges when the request arrives, again every few minutes, and once more shortly before the agent's own `--wait` runs out ("draft 3f2a9c times out in 60 s").
 
-- **A nudge carries no mail.** It says only the kind (`ask`, `draft` or `sent`) and a short id, the same six characters the agent prints. The purpose, addresses, subjects and bodies stay in the desk window, because a notification can show on a locked screen or in a screen share.
+- **A nudge carries no mail.** It says only the kind (`ask`, `draft`, `sent` or `attach`) and a short id, the same six characters the agent prints. The purpose, addresses, subjects and bodies stay in the desk window, because a notification can show on a locked screen or in a screen share.
 - **Your settings, not the agent's.** `desk_nudge` (`both`, `notify`, `bell` or `off`), `desk_nudge_minutes` (3; 0 means no repeats) and `desk_nudge_final_seconds` (60; 0 means no last call) in `lockenv.cfg` or `lockenv.local.cfg`. A desk that is open picks up an edit within seconds. No request can set them. The only thing a request supplies is its own `--wait`, which times the last nudge.
 - **The agent hears whether you saw it.** When a request times out (exit 124) its JSON says `"desk_saw_it": true` (the desk showed it to you and nobody answered) or `false` (the desk never showed it: busy with another request, or not being watched). That is all the desk can know; it cannot tell "away" from "ignored".
 

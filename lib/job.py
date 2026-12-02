@@ -442,7 +442,7 @@ def describe(job, lim):
         lines.append("  %d. %s" % (n, one_line(lk)))
     if any(lk["want"] == "read" for lk in job["lookups"]):
         lines.append("  Text: up to %d characters in all. A thread found twice is sent once."
-                     " Attachments never go to agents." % job.get("chars", DEFAULT_CHARS))
+                     " Attachments are separate (fingeronit attachments)." % job.get("chars", DEFAULT_CHARS))
         if job.get("clean", True):
             lines.append("  Clean: quoted history that repeats the thread, and HTML, are left out.")
         else:
@@ -677,7 +677,7 @@ def answer(job, work, lim):
                 else:
                     body = "[%d earlier characters not sent]\n" % (len(body) - each) + body[-each:]
             t["text"] = body
-    out["note"] = "Approved once, for this purpose only. Attachments are never sent to agents."
+    out["note"] = "Approved once, for this purpose only. Attachments are not included: ask for a thread's files with fingeronit attachments --thread ID."
     return out
 
 

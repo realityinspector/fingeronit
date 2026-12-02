@@ -5,7 +5,7 @@ nobody has answered, makes a macOS notification and the terminal bell: once when
 the request arrives, again every few minutes, and a last time shortly before the
 agent's own --wait runs out.
 
-What a nudge says: the kind of request (ask, draft or sent), its short id, and
+What a nudge says: the kind of request (ask, draft, sent or attach), its short id, and
 nothing else. The purpose, addresses, subjects and bodies are never in it:
 a notification can show on a locked screen, in a screen share or in a log.
 
@@ -29,7 +29,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from job import cfg_lines  # noqa: E402
 
-KINDS = ("ask", "draft", "sent")
+KINDS = ("ask", "draft", "sent", "attach")
 ID = re.compile(r"^[0-9a-f]{16}$")
 MODES = ("both", "notify", "bell", "off")
 DEFAULTS = {"desk_nudge": "both", "desk_nudge_minutes": 3, "desk_nudge_final_seconds": 60}

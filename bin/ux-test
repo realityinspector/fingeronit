@@ -446,6 +446,7 @@ make_root() {
   cp "$KEEPER_SRC" "$ROOT/lib/keeper"
   cp "$HERE/../lib/job.py" "$ROOT/lib/job.py"
   cp "$HERE/../lib/draft.py" "$ROOT/lib/draft.py"
+  cp "$HERE/../lib/attach.py" "$ROOT/lib/attach.py"
   cp "$HERE/../lib/thread.py" "$ROOT/lib/thread.py"
   cp "$HERE/../lib/local.py" "$ROOT/lib/local.py"
   cp "$HERE/../lib/nudge.py" "$ROOT/lib/nudge.py"
@@ -462,7 +463,7 @@ make_root() {
 
 write_drive() {
   cat > "$1" << 'PY'
-import os, select, subprocess, sys, time
+import glob, os, select, subprocess, sys, time
 
 def text_of(buf):
     return buf.decode("utf-8", "replace").replace("\r", "")
@@ -1547,6 +1548,16 @@ def ask_cmd(root, *args, wait=True, stdin=None):
     out, err = p.communicate(input=stdin.encode() if stdin is not None else None, timeout=30)
     return p.returncode, out.decode(), err.decode()
 
+def attach_cmd(root, *args, wait=True):
+    import subprocess
+    p = subprocess.Popen([os.path.join(root, "fingeronit"), "attachments", *args],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         start_new_session=True)
+    if not wait:
+        return p
+    out, err = p.communicate(timeout=30)
+    return p.returncode, out.decode(), err.decode()
+
 def desk(root):
     import json
     ddir = os.environ["FINGERONIT_DESK_DIR"]
@@ -1672,6 +1683,41 @@ def desk(root):
         p = state["p"]
         out, _ = p.communicate(timeout=20)
         must(p.returncode == 3 and "kept them" in out.decode(), "kept results went out: %s" % out)
+        # Attachments: only of a thread an approved ask sent the agent.
+        code, out, _ = attach_cmd(root, "--purpose", "Read the note News attached", "--check", "--thread", "111")
+        must(code == 0 and "attachments of thread 111" in out, "attachments --check: %s %s" % (code, out))
+        code, out, _ = attach_cmd(root, "--purpose", "Read the note News attached", "--thread", "../x")
+        must(code == 2 and "thread id" in out, "a bad thread id was not refused: %s %s" % (code, out))
+        state["p"] = attach_cmd(root, "--purpose", "Read the note News attached", "--thread", "999", wait=False)
+    def attach_refused(root, slice_):
+        p = state["p"]
+        out, _ = p.communicate(timeout=20)
+        must(p.returncode == 2 and "never sent to you" in out.decode(), "an unshown thread was not refused: %s" % out)
+        state["p"] = attach_cmd(root, "--purpose", "Read the note News attached", "--thread", "111", wait=False)
+    def attach_shown(root, slice_):
+        must("An agent asks for attachments:" in slice_ and "Read the note News attached" in slice_,
+             "the attachments request was not shown: " + slice_)
+    def attach_review(root, slice_):
+        must("note.txt" in slice_ and "note (2).txt" in slice_ and "sha256" in slice_,
+             "the files were not shown before sending: " + slice_)
+        must(not live_lock(root), "the door was open during review")
+        must(not os.path.exists(os.path.join(os.environ["HOME"], "fingeronit-attachments")),
+             "files reached the agent's folder before the human said yes")
+    def attach_sent(root, slice_):
+        import json
+        p = state["p"]
+        out, err = p.communicate(timeout=20)
+        must(p.returncode == 0, "attachments exit %s: %s %s" % (p.returncode, out, err))
+        ans = json.loads(out.decode())
+        names = sorted(f["name"] for f in ans["files"])
+        must(names == ["note (2).txt", "note.txt"], "wrong files: %s" % names)
+        for f in ans["files"]:
+            must(f["path"].startswith(os.path.join(os.environ["HOME"], "fingeronit-attachments", "111-")),
+                 "a file is outside the agent folder: %s" % f["path"])
+            must(open(f["path"]).read().startswith("stub-attachment"), "the file is not the attachment")
+        must(not glob.glob("/tmp/fingeronit-att.*"), "the review copy was left in /tmp")
+        log = open(os.path.join(root, "var/instances/temp/audit.log")).read()
+        must("desk attach-approved" in log and "desk attach-sent" in log, "the attachments were not audited")
     steps = [
         {"wait": "Waiting for agent requests", "check": waiting},
         {"wait": "Approve with Touch ID? [y/N] ", "check": shown, "send": "y\r"},
@@ -1685,10 +1731,15 @@ def desk(root):
         {"wait": "Approve with Touch ID? [y/N] ", "send": "y\r"},
         {"wait": "Send this to the agent? [y/N] ", "send": "\r"},
         {"wait": "Kept. The agent got nothing."},
-        {"wait": "Waiting for agent requests", "check": kept, "send": "q"},
+        {"wait": "Waiting for agent requests", "check": kept},
+        {"wait": "Refused an attachments request", "check": attach_refused},
+        {"wait": "Approve with Touch ID? [y/N] ", "check": attach_shown, "send": "y\r"},
+        {"wait": "Send these to the agent? [y/N] ", "check": attach_review, "send": "y\r"},
+        {"wait": "Sent. The files are in"},
+        {"wait": "Waiting for agent requests", "check": attach_sent, "send": "q"},
         {"wait": "Desk closed."},
     ]
-    code, text = drive(root, ["desk"], steps, 60)
+    code, text = drive(root, ["desk"], steps, 90)
     must(code == 0, "desk exit %s" % code)
     must(not live_lock(root) and seal(root), "the desk left the door open or lost the seal")
     must(not os.path.exists(os.path.join(ddir, "desk.pid")), "the desk left its pid behind")

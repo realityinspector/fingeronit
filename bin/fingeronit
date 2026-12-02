@@ -31,7 +31,7 @@ TOUCH="$BIN/finger-touch"
 LIVE="$ROOT/var/live"
 INSTANCES="$ROOT/var/instances"
 DEFAULT_NAME="temp"
-FINGERONIT_VERSION="0.6.0"
+FINGERONIT_VERSION="0.7.0"
 SELF_MTIME="$(stat -f %m "$BIN/fingeronit" 2>/dev/null || printf 0)"
 EXAMPLE_SENDER="news@example.com"
 EXPORT_AUTO=0
@@ -59,6 +59,9 @@ ASK_CANCEL=0
 SECURITY="/usr/bin/security"
 JOB_PY="$ROOT/lib/job.py"
 DRAFT_PY="$ROOT/lib/draft.py"
+ATTACH_PY="$ROOT/lib/attach.py"
+# Where approved attachments land for agents to read. Only what your human approved goes here.
+AGENT_FILES="${FINGERONIT_AGENT_FILES:-$HOME/fingeronit-attachments}"
 THREAD_PY="$ROOT/lib/thread.py"
 LOCAL_PY="$ROOT/lib/local.py"
 NUDGE_PY="$ROOT/lib/nudge.py"
@@ -946,6 +949,7 @@ password), and nowhere else. Each instance is one provider.
   fingeronit ask --help                for agents: how to ask for one narrow lookup
   fingeronit draft --help              for agents: how to leave a draft (it never sends)
   fingeronit sent --help               for agents: how to ask whether a draft they left was sent
+  fingeronit attachments --help        for agents: how to ask for the attachments of a thread
   fingeronit seal-live                 put a crashed session back in the seal
   fingeronit destroy [name]            delete that instance and its key
   fingeronit destroy --all             delete every instance, the key, and the binary
@@ -3293,7 +3297,8 @@ default (--newest), so the latest message is never the part cut; --oldest
 keeps the start. A thread found by two lookups is read and sent once; the
 second lookup points at the first ("same_as_lookup"). Each text says how many
 characters were left out, and "text_length" is the whole thread's length. Your human sees the purpose and every lookup, approves with Touch
-ID, sees what matched, and decides whether it goes to you. Attachments never do.
+ID, sees what matched, and decides whether it goes to you. Attachments are not
+in the answer: ask for a thread's files with fingeronit attachments --thread ID.
 
 Each message in a text is headed with From, To, Cc and Bcc (Bcc is known only
 for mail your human sent), its date and id.
@@ -3605,6 +3610,78 @@ cmd_sent() {
   desk_send sent "$req" "$wait"
 }
 
+attach_py() { "$PYTHON3" -I "$ATTACH_PY" "$@"; }
+
+cmd_attachments_help() {
+  cat << EOF
+fingeronit attachments: for agents. Ask for the attachments of one thread.
+
+  fingeronit attachments --purpose "SENTENCE" --thread ID [--check] [--wait SECONDS]
+  fingeronit attachments --json < request.json   ({"purpose": "...", "thread": "123"})
+
+ID is a thread id an approved ask sent you in the last 30 days. Anything else is
+refused. Your human approves the fetch with Touch ID at the desk, then sees each
+file's name, size and hash, and decides whether they go to you.
+
+Answer: {"ok": true, "thread": "123", "folder": "$AGENT_FILES/123-ab12cd",
+  "files": [{"name", "path", "bytes", "sha256"}], "note": "..."}
+Read the files at those paths. A thread with no attachments answers with no files.
+The same bytes attached twice come once; a different file with a taken name
+becomes "name (2).ext". At most 50 files.
+
+Exit codes: 0 answered, 2 refused, 3 your human said no or kept the files, 4 the
+mail service failed, 5 Touch ID was cancelled, 75 no desk is open, 124 timed out
+(the JSON says "desk_saw_it").
+EOF
+}
+
+cmd_attachments() {
+  local wait=600 check_only=0 from_json=0 req job st=0
+  local -a rest=()
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      -h|--help) cmd_attachments_help; return 0 ;;
+      --wait)
+        [[ "${2:-}" =~ ^[0-9]{1,4}$ && "$2" -ge 1 && "$2" -le 3600 ]] || { ask_out "--wait takes 1 to 3600 seconds" 2; return; }
+        wait="$2"
+        shift 2
+        ;;
+      --check) check_only=1; shift ;;
+      --json) from_json=1; shift ;;
+      *) rest+=("$1"); shift ;;
+    esac
+  done
+  [[ -f "$ATTACH_PY" ]] || { ask_out "lib/attach.py is missing" 4; return; }
+  set +e
+  if [[ "$from_json" -eq 1 ]]; then
+    [[ "${#rest[@]}" -eq 0 ]] || { set -e; ask_out "--json reads the whole request from stdin; give no other flags" 2; return; }
+    req="$(head -c 4000)"
+  else
+    req="$(attach_py from-args ${rest[@]+"${rest[@]}"})"
+    st=$?
+    if [[ "$st" -ne 0 ]]; then
+      set -e
+      printf '%s\n' "$req"
+      return 2
+    fi
+  fi
+  job="$(printf '%s' "$req" | attach_py check)"
+  st=$?
+  set -e
+  if [[ "$st" -ne 0 ]]; then
+    printf '%s\n' "$job"
+    return 2
+  fi
+  if [[ "$check_only" -eq 1 ]]; then
+    printf 'Allowed so far. Your human would read:\n\n'
+    printf '%s' "$job" | attach_py describe
+    printf '\nThe desk also checks that an approved ask sent you thread %s in the last 30 days.\n' "$(printf '%s' "$job" | json_get thread)"
+    printf 'Nothing was asked. Run it again without --check to ask.\n'
+    return 0
+  fi
+  desk_send attach "$job" "$wait"
+}
+
 DESK_ON=0
 DESK_BEAT_PID=""
 DESK_NUDGE_PID=""
@@ -3668,6 +3745,8 @@ desk_close() {
     [[ -f "$f" ]] && shred_path "$f"
   done
   [[ -d "$DESK_DIR/stage" ]] && shred_path "$DESK_DIR/stage"
+  # Attachments fetched for review but not yet sent or kept.
+  [[ -n "${DESK_ATTACH_DIR:-}" ]] && shred_path "$DESK_ATTACH_DIR"
   return 0
 }
 
@@ -3837,13 +3916,17 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
     return 0
   fi
   req="$(printf '%s' "$raw" | "$PYTHON3" -I -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("job")))' 2> /dev/null || printf 'null')"
-  kind="$(printf '%s' "$raw" | "$PYTHON3" -I -c 'import json,sys; k = json.load(sys.stdin).get("kind", "ask"); print(k if k in ("ask", "draft", "sent") else "")' 2> /dev/null || true)"
+  kind="$(printf '%s' "$raw" | "$PYTHON3" -I -c 'import json,sys; k = json.load(sys.stdin).get("kind", "ask"); print(k if k in ("ask", "draft", "sent", "attach") else "")' 2> /dev/null || true)"
   if [[ "$kind" == draft ]]; then
     desk_take_draft "$id" "$waiter" "$req"
     return 0
   fi
   if [[ "$kind" == sent ]]; then
     desk_take_sent "$id" "$waiter" "$req"
+    return 0
+  fi
+  if [[ "$kind" == attach ]]; then
+    desk_take_attach "$id" "$waiter" "$req"
     return 0
   fi
   if [[ "$kind" != ask ]]; then
@@ -4179,6 +4262,129 @@ desk_take_sent() {
   desk_waiting
 }
 
+# An agent's attachments request: fetch one thread's attachments into
+# DESK_ATTACH_DIR, a private folder outside the door's scratch.
+DESK_ATTACH_DIR=""
+desk_run_attach() {
+  local name="$1" job="$2" work reason st tid aid n=0 got=0
+  work="$LIVE/desk"
+  DESK_ATTACH_DIR=""
+  acquire "$name" || return 4
+  mkdir -p "$work/files"
+  chmod 700 "$work" "$work/files"
+  touch_code_new
+  reason="$(printf '%s' "$job" | attach_py reason "$TOUCH_CODE")"
+  set +e
+  open_sealed "$name" "$reason"
+  st=$?
+  set -e
+  if [[ "$st" -ne 0 ]]; then
+    shred_path "$work"
+    close_door || exit 1
+    printf 'fingeronit: the door stayed shut.\n' >&2
+    [[ "$st" -eq 77 ]] && return 5
+    return 4
+  fi
+  tid="$(printf '%s' "$job" | json_get thread)"
+  set +e
+  if desk_try "$work/list.json" mail attachment list "$tid" --json; then
+    got=1
+    python3 -I -c "$ATTS_PY" < "$work/list.json" > "$work/ids.txt"
+    while IFS= read -r aid; do
+      [[ -n "$aid" ]] || continue
+      safe_export_id "$aid" || continue
+      n=$((n + 1))
+      mkdir -p "$work/a$n"
+      chmod 700 "$work/a$n"
+      if ! printf '%s\n' "$HB_TICKET" | keeper save "$aid" 2> /dev/null | tar -xf - -C "$work/a$n" 2> /dev/null; then
+        printf 'fingeronit: one attachment could not be saved; the rest go on.\n' >&2
+      fi
+      attach_py collect "$work/a$n" "$work/files" > /dev/null
+      shred_path "$work/a$n"
+    done < "$work/ids.txt"
+  fi
+  set -e
+  shred_path "$work/list.json"
+  shred_path "$work/ids.txt"
+  # The files leave the door's scratch before the door shuts (shutting shreds it).
+  if [[ "$got" -eq 1 ]]; then
+    DESK_ATTACH_DIR="$(mktemp -d /tmp/fingeronit-att.XXXXXX)"
+    chmod 700 "$DESK_ATTACH_DIR"
+    attach_py collect "$work/files" "$DESK_ATTACH_DIR" > /dev/null
+  fi
+  shred_path "$work"
+  close_door || exit 1
+  printf 'The door is shut again.\n'
+  [[ "$got" -eq 1 ]] || return 4
+}
+
+desk_take_attach() {
+  local id="$1" waiter="$2" req="$3" job st yn dir dest out
+  dir="$(instance_dir "$DESK_NAME")"
+  set +e
+  job="$(printf '%s' "$req" | attach_py stage "$dir/desk-shown")"
+  st=$?
+  set -e
+  if [[ "$st" -ne 0 ]]; then
+    desk_reply "$id" 2 "$job"
+    printf '\nRefused an attachments request that broke the rules. The agent was told why.\n'
+    desk_waiting
+    return 0
+  fi
+  "$PYTHON3" -I "$NUDGE_PY" seen "$DESK_DIR" "$id" 2> /dev/null || true
+  printf '\n\033[1mAn agent asks for attachments:\033[0m\n'
+  printf '%s' "$job" | attach_py describe
+  printf '\n'
+  yn=""
+  ask yn "Approve with Touch ID? [y/N] " || yn=""
+  if [[ "$yn" != y && "$yn" != Y && "$yn" != yes ]]; then
+    desk_reply "$id" 3 '{"ok": false, "error": "your human said no"}'
+    audit "$DESK_NAME" desk attach-said-no "request=$id"
+    printf 'Said no. The agent was told.\n'
+    desk_waiting
+    return 0
+  fi
+  audit "$DESK_NAME" desk attach-approved "request=$id" "$(printf '%s' "$job" | attach_py reason -)"
+  while true; do
+    st=0
+    desk_run_attach "$DESK_NAME" "$job" || st=$?
+    [[ "$st" -eq 0 ]] && break
+    yn=""
+    if kill -0 "$waiter" 2> /dev/null; then
+      ask yn "$(printf 'That did not run: %s. Try again? [y/N] ' "$(desk_failed_text "$st")")" || yn=""
+    fi
+    if [[ "$yn" != y && "$yn" != Y && "$yn" != yes ]]; then
+      desk_reply "$id" "$st" "$(printf '{"ok": false, "error": "the fetch did not run: %s"}' "$(desk_failed_text "$st")")"
+      desk_waiting
+      return 0
+    fi
+    audit "$DESK_NAME" desk retried
+  done
+  out="$(printf '%s' "$job" | attach_py files "$DESK_ATTACH_DIR")"
+  printf '\n\033[1mThis is what would go to the agent:\033[0m\n'
+  printf '%s' "$out" | attach_py show
+  printf '\n'
+  yn=""
+  ask yn "Send these to the agent? [y/N] " || yn=""
+  if [[ "$yn" == y || "$yn" == Y || "$yn" == yes ]]; then
+    dest="$AGENT_FILES/$(printf '%s' "$job" | json_get thread)-${id:0:6}"
+    mkdir -p "$AGENT_FILES"
+    chmod 700 "$AGENT_FILES"
+    attach_py collect "$DESK_ATTACH_DIR" "$dest" > /dev/null
+    out="$(printf '%s' "$job" | attach_py files "$dest")"
+    desk_reply "$id" 0 "$out"
+    audit "$DESK_NAME" desk attach-sent "request=$id" "files=$(printf '%s' "$out" | "$PYTHON3" -I -c 'import json,sys; print(len(json.load(sys.stdin)["files"]))')"
+    printf 'Sent. The files are in %s\n' "$dest"
+  else
+    desk_reply "$id" 3 '{"ok": false, "error": "your human looked at the files and kept them"}'
+    audit "$DESK_NAME" desk attach-withheld "request=$id"
+    printf 'Kept. The agent got nothing.\n'
+  fi
+  shred_path "$DESK_ATTACH_DIR"
+  DESK_ATTACH_DIR=""
+  desk_waiting
+}
+
 # ---------------------------------------------------------------- your own finds, and plain language
 
 json_get() { "$PYTHON3" -I -c 'import json,sys
@@ -4210,7 +4416,7 @@ EOF
 # Run one checked find job with Touch ID. The answer is left in DESK_ANSWER.
 find_run() {
   local name="$1" job="$2" st=0
-  printf '%s' "$job" | job_py describe "$ROOT/lockenv.cfg" | grep -v 'Attachments never go to agents' || true
+  printf '%s' "$job" | job_py describe "$ROOT/lockenv.cfg" | grep -v 'Attachments are separate' || true
   desk_run "$name" "$job" || st=$?
   if [[ "$st" -ne 0 ]]; then
     printf 'Nothing found yet: %s.\n' "$(desk_failed_text "$st")" >&2
@@ -4533,7 +4739,7 @@ sweep_tmp_leftovers() {
       continue
     fi
     printf '%s\0' "$p"
-  done < <(find /tmp/ -maxdepth 1 -type d \( -name 'fingeronit-cwd.*' -o -name 'fingeronit-off.*' \) \
+  done < <(find /tmp/ -maxdepth 1 -type d \( -name 'fingeronit-cwd.*' -o -name 'fingeronit-off.*' -o -name 'fingeronit-att.*' \) \
     -user "$me" -mmin +60 -print0 2>/dev/null)
 }
 
@@ -4641,6 +4847,7 @@ main() {
     ask) cmd_ask "$@" ;;
     draft) cmd_draft "$@" ;;
     sent) cmd_sent "$@" ;;
+    attachments) cmd_attachments "$@" ;;
     find) cmd_find "$@" ;;
     nl) cmd_nl "$@" ;;
     setup) cmd_setup "$@" ;;
