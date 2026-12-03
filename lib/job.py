@@ -19,7 +19,11 @@ Usage (python3 -I job.py CMD ...):
   clean                      checked JSON on stdin -> 1 for clean text (the default), 0 for --full
   want I                     checked JSON on stdin -> list or read, for lookup I
   args PROVIDER I            checked JSON on stdin -> search arguments, one per line
-  pick JOBFILE I             search JSON on stdin -> rows (id, date, from, subject)
+  max I                      checked JSON on stdin -> --max of lookup I
+  pick JOBFILE I [candidates]
+                             search JSON on stdin -> rows (id, date, from, subject);
+                             candidates: the desk's longer list, screened next by
+                             lib/private.py
   answer JOBFILE DIR CFG     -> the JSON the agent gets
   review                     answer JSON on stdin -> what the human checks before sending
   human-args ARGS...         fingeronit find flags -> request JSON (your human only, in Terminal)
@@ -564,8 +568,10 @@ def clean(value, cap=200):
 THREAD_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
-def pick(job, i, text, now=None):
-    """Threads from a search that really match the lookup, newest first."""
+def pick(job, i, text, now=None, candidates=False):
+    """Threads from a search that really match the lookup, newest first.
+    candidates: the desk's list to screen for private messages (lib/private.py),
+    longer than --max because a private thread does not count; no MORE."""
     lk = job["lookups"][i]
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=lk["days"])
@@ -620,6 +626,8 @@ def pick(job, i, text, now=None):
         sender = clean(next((s for s in reversed(senders) if s), ""), 254)
         keep.append((when, tid, sender, clean(row.get("subject") or "(no subject)")))
     keep.sort(key=lambda r: r[0], reverse=True)
+    if candidates:
+        return keep[:lk["max"] * 3 + 1], False
     more = len(keep) > lk["max"]
     return keep[:lk["max"]], more
 
@@ -628,7 +636,7 @@ def answer(job, work, lim):
     out = {"ok": True, "purpose": job["purpose"], "lookups": []}
     reads, first, read_first = [], {}, {}
     for i, lk in enumerate(job["lookups"]):
-        entry = {"asked": one_line(lk), "threads": [], "more_matched": False}
+        entry = {"asked": one_line(lk), "threads": [], "more_matched": False, "withheld_private": 0}
         try:
             with open("%s/l%d.tsv" % (work, i)) as f:
                 lines = f.read().splitlines()
@@ -640,6 +648,11 @@ def answer(job, work, lim):
         for line in lines:
             if line == "MORE":
                 entry["more_matched"] = True
+                continue
+            if line.startswith("WITHHELD\t"):
+                # Messages only among your private participants: a count, nothing else.
+                n = line.split("\t", 1)[1]
+                entry["withheld_private"] = int(n) if n.isdigit() else 0
                 continue
             parts = line.split("\t")
             if len(parts) != 4:
@@ -698,6 +711,9 @@ def review(ans):
             lines.append("     %s  %s  %s%s" % (t["date"], t["from"] or "?", t["subject"], size))
         if lk.get("more_matched"):
             lines.append("     (more matched; only these are sent)")
+        if lk.get("withheld_private"):
+            n = lk["withheld_private"]
+            lines.append("     (%d private message%s withheld; the agent gets only the count)" % (n, "" if n == 1 else "s"))
     return "\n".join(lines)
 
 
@@ -734,7 +750,7 @@ def main(argv):
             json.dump(check(req, lim), sys.stdout)
             return 0
         job = None
-        if cmd in ("describe", "reason", "count", "args", "want", "clean"):
+        if cmd in ("describe", "reason", "count", "args", "want", "max", "clean"):
             job = json.load(sys.stdin)
         if cmd == "describe":
             print(describe(job, limits_from(rest[0])))
@@ -746,13 +762,15 @@ def main(argv):
             print(len(job["lookups"]))
         elif cmd == "want":
             print(job["lookups"][int(rest[0])]["want"])
+        elif cmd == "max":
+            print(job["lookups"][int(rest[0])]["max"])
         elif cmd == "args":
             for a in search_args(job, rest[0], int(rest[1])):
                 print(a)
         elif cmd == "pick":
             with open(rest[0]) as f:
                 job = json.load(f)
-            rows, more = pick(job, int(rest[1]), sys.stdin.read())
+            rows, more = pick(job, int(rest[1]), sys.stdin.read(), candidates="candidates" in rest[2:])
             for when, tid, sender, subject in rows:
                 sys.stdout.write("%s\t%s\t%s\t%s\n" % (
                     tid, when.astimezone().strftime("%Y-%m-%d %H:%M"), sender, subject))

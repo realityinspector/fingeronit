@@ -5,6 +5,7 @@ This directory is fingeronit: a Touch ID lock in front of a personal mail CLI (H
 ## Using it
 
 - **Get mail only through `bin/fingeronit ask`.** Each request names a purpose and up to 3 narrow lookups: one full address (or, with `--from`, one domain such as `example.com`), optional topic words (leave them out for all mail from or to that address or domain), a time window, a few threads. Your human approves it at `fingeronit desk` with Touch ID and sees the results before you do. Run `bin/fingeronit ask --help` for the rules, and `--check` to test a request without asking.
+- **Private mail never reaches you.** Messages only among your human's private participants (set in `lockenv.cfg`) are removed before you get anything; each lookup says how many in `withheld_private`. A thread of only such messages is not listed at all. There is no flag to turn this off: do not ask for one, and do not try to learn what was withheld.
 - **Thread text is clean by default.** Quoted history that repeats the thread shows as `[quoted earlier message removed]`; the original is the earlier message in the same text, so read that. HTML, images and tracking pixels are stripped. Add `--full` only when you need the quoted copies as sent. Every message is headed with From, To, Cc and Bcc (Bcc only on mail your human sent).
 - **Leave email only as a draft, through `bin/fingeronit draft`.** Your human reads the whole draft and its attachments at the desk and approves it with Touch ID. It never sends; your human sends it from HEY. Run `bin/fingeronit draft --help` for the rules.
   - Write the body to a file and pass `--body-file`. Run with `--check` first to see what your human will see.
@@ -35,4 +36,4 @@ This directory is fingeronit: a Touch ID lock in front of a personal mail CLI (H
 
 ## Developing it
 
-Work in a separate clone. You may read and edit the source, including `lib/providers/`, `lib/job.py`, `lib/draft.py`, `lib/thread.py` and `lib/local.py`, and run `bin/ux-test`. It uses stubs, a fake home and a fake keychain under `/tmp`, and ends with `ux-test ok`.
+Work in a separate clone. You may read and edit the source, including `lib/providers/`, `lib/job.py`, `lib/draft.py`, `lib/attach.py`, `lib/private.py`, `lib/thread.py` and `lib/local.py`, and run `bin/ux-test`. It uses stubs, a fake home and a fake keychain under `/tmp`, and ends with `ux-test ok`.

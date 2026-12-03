@@ -202,6 +202,11 @@ elif sys.argv[3].startswith("hyatt"):
     data = [row(1201, "Your World of Hyatt account", 20, creator=woh),
             row(1202, "Hyatt offers", 50, creator={"id": 51, "name": "Hyatt", "email_address": "offers@hyatt.com"}),
             row(1203, "Not from them", 5, creator={"id": 52, "name": "Pat", "email_address": "pat@example.com"})]
+elif sys.argv[1] == "bryan@example.com":
+    # 7001 mixed, 7002 only among the private pair (the search row says Bryan), 7003 plain
+    bry = {"id": 60, "name": "Bryan", "email_address": "bryan@example.com"}
+    data = [row(7002, "SECRET-SUBJECT", 1, creator=bry), row(7001, "Dinner plans", 2, creator=bry),
+            row(7003, "Bike ride", 3, creator=bry)]
 elif sys.argv[1] == "first@example.com":
     data = [row(501, "First recent", 2), row(777, "Shared thread", 5), row(502, "First ancient", 400)]
 elif sys.argv[1] == "second@example.org":
@@ -255,6 +260,33 @@ fi
 if [[ "${1:-}" == "thread" && "${2:-}" == "read" ]]; then
   case " $* " in
     *" --json "*)
+      if [[ "${3:-}" == 700[123] ]]; then
+        python3 - "${3:-}" << 'PY4'
+import json, sys
+from datetime import datetime, timedelta, timezone
+def go(days):
+    return (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+def p(a, n):
+    return {"name": n, "email_address": a}
+me, bry, par = p("me@example.com", "Me Myself"), p("bryan@example.com", "Bryan"), p("Partner.Person+x@example.org", "Pat Partner")
+def m(i, who, to, cc, days, subject, body, atts=()):
+    return {"id": i, "kind": "message", "created_at": go(days), "creator": who,
+            "recipients": {"to": to, "cc": cc, "bcc": []}, "subject": subject, "body": body,
+            "attachments": [{"filename": a} for a in atts]}
+t = sys.argv[1]
+if t == "7001":
+    data = [m("m1", me, [bry], [par], 4, "Dinner plans", "Bryan, are you free Friday for dinner?\nPat is coming too.", ["menu.txt"]),
+            m("m2", par, [me], [], 3, "Re: Dinner plans", "PRIVATE-TEXT just between us two.\nPRIVATE-MORE of it.", ["us.jpg"]),
+            m("m3", bry, [me, par], [], 2, "Re: Dinner plans",
+              "Friday works.\n\nOn Tue, Pat Partner <partner.person@example.org> wrote:\n> PRIVATE-TEXT just between us two.\n> PRIVATE-MORE of it.")]
+elif t == "7002":
+    data = [m("p1", par, [me], [], 1, "SECRET-SUBJECT", "PRIVATE-ONLY body.", ["secret.jpg"])]
+else:
+    data = [m("b1", bry, [me], [], 3, "Bike ride", "Ride on Sunday at nine.")]
+print(json.dumps({"ok": True, "data": data}))
+PY4
+        exit 0
+      fi
       if [[ "${3:-}" == 321 && -f "$(dirname "$0")/../var/sent-thread" ]]; then
         python3 -c '
 import json
@@ -287,6 +319,10 @@ fi
 if [[ "${1:-}" == "attachment" && "${2:-}" == "list" ]]; then
   case " $* " in *" --json "*) ;; *) printf 'stub: attachment list wants --json\n' >&2; exit 2 ;; esac
   t="${3:-}"
+  case "$t" in
+    7001) printf '{"ok":true,"data":[{"id":"m1.a1","filename":"menu.txt"},{"id":"m2.a1","filename":"us.jpg"}]}\n'; exit 0 ;;
+    7002) printf '{"ok":true,"data":[{"id":"p1.a1","filename":"secret.jpg"}]}\n'; exit 0 ;;
+  esac
   printf '{"ok":true,"data":[{"id":"%s0:1","filename":"note.txt"},{"id":"%s1:1","filename":"note.txt"},{"id":"%s2:1","filename":"note.txt"}]}\n' "$t" "$t" "$t"
   exit 0
 fi
@@ -306,6 +342,8 @@ if [[ "${1:-}" == "attachment" && "${2:-}" == "save" ]]; then
     exit 64
   fi
   case "${3:-}" in
+    m1.a1) printf 'stub-menu\n' > "$out/menu.txt"; exit 0 ;;
+    m2.a1|p1.a1) printf 'PRIVATE-ATTACHMENT\n' > "$out/private.jpg"; exit 0 ;;
     *2:1) printf 'stub-attachment, a different file\n' > "$out/note.txt" ;;
     *) printf 'stub-attachment\n' > "$out/note.txt" ;;
   esac
@@ -447,6 +485,9 @@ make_root() {
   cp "$HERE/../lib/job.py" "$ROOT/lib/job.py"
   cp "$HERE/../lib/draft.py" "$ROOT/lib/draft.py"
   cp "$HERE/../lib/attach.py" "$ROOT/lib/attach.py"
+  cp "$HERE/../lib/private.py" "$ROOT/lib/private.py"
+  printf 'private_participants = me@example.com, partner.person@example.org\n' > "$ROOT/lockenv.local.cfg"
+  chmod 600 "$ROOT/lockenv.local.cfg"
   cp "$HERE/../lib/thread.py" "$ROOT/lib/thread.py"
   cp "$HERE/../lib/local.py" "$ROOT/lib/local.py"
   cp "$HERE/../lib/nudge.py" "$ROOT/lib/nudge.py"
@@ -1746,6 +1787,119 @@ def desk(root):
     code, out, _ = ask_cmd(root, *GOOD)
     must(code == 75, "ask after the desk closed: %s" % code)
 
+def private_desk(root):
+    import json, subprocess
+    ddir = os.environ["FINGERONIT_DESK_DIR"]
+    # Only your human sets the private participants. Dots and +tags in a Gmail
+    # address are not ignored here (example.org is not Gmail), so name it as sent.
+    with open(os.path.join(root, "lockenv.local.cfg"), "w") as f:
+        f.write("private_participants = me@example.com, Partner.Person+x@example.org, partner.person@example.org\n")
+    p = subprocess.run([root + "/fingeronit", "doctor"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    must("private participants: me@example.com, partner.person+x@example.org, partner.person@example.org" in p.stdout,
+         "doctor did not report the private set: %s" % p.stdout[-800:])
+    ask = ["--purpose", "Find the plans Bryan sent me this month", "--from", "bryan@example.com",
+           "--days", "30", "--read"]
+    # No field turns the filter off.
+    for field in ("private", "respect_private", "private_participants"):
+        req = {"purpose": ask[1], "lookups": [{"from": "bryan@example.com", "days": 30, "want": "read"}], field: False}
+        code, out, _ = ask_cmd(root, "--json", stdin=json.dumps(req))
+        must(code == 2 and "unknown field" in out, "a %s field was not refused: %s %s" % (field, code, out))
+        req = {"purpose": ask[1], "lookups": [{"from": "bryan@example.com", "days": 30, "want": "read", field: False}]}
+        code, out, _ = ask_cmd(root, "--json", stdin=json.dumps(req))
+        must(code == 2 and "unknown field" in out, "a lookup %s field was not refused: %s %s" % (field, code, out))
+    code, out, _ = ask_cmd(root, *(ask + ["--private", "off"]))
+    must(code == 2 and "unknown flag" in out, "--private off was not refused: %s %s" % (code, out))
+    # 7002 was shown by an older fingeronit: it is in desk-shown, but every message in it is private.
+    shown = os.path.join(root, "var/instances/temp/desk-shown")
+    os.makedirs(os.path.dirname(shown), exist_ok=True)
+    with open(shown, "a") as f:
+        f.write("%d 7002\n" % int(time.time()))
+    state = {}
+    def waiting(root, slice_):
+        state["p"] = ask_cmd(root, *ask, wait=False)
+    def reviewed(root, slice_):
+        must("Withheld as private, for you only" in slice_, "the human was not told what was withheld: " + slice_)
+        must("SECRET-SUBJECT" in slice_ and "partner.person" in slice_.lower(), "the human detail is missing: " + slice_)
+        must("2 private messages withheld" in slice_, "the review lacks the count: " + slice_)
+    def sent(root, slice_):
+        p = state["p"]
+        out, err = p.communicate(timeout=20)
+        must(p.returncode == 0, "ask exit %s: %s %s" % (p.returncode, out, err))
+        text = out.decode()
+        ans = json.loads(text)
+        lk = ans["lookups"][0]
+        must(sorted(t["id"] for t in lk["threads"]) == ["7001", "7003"], "wrong threads: %s" % lk["threads"])
+        must(lk["withheld_private"] == 2, "withheld count: %s" % lk.get("withheld_private"))
+        for leak in ("PRIVATE", "7002", "SECRET-SUBJECT", "us.jpg", "secret.jpg"):
+            must(leak not in text, "%s reached the agent: %s" % (leak, text))
+        t1 = [t for t in lk["threads"] if t["id"] == "7001"][0]
+        must("Friday works." in t1["text"] and "free Friday" in t1["text"] and "menu.txt" in t1["text"],
+             "the kept messages are missing: %s" % t1["text"])
+        must(t1["from"] == "bryan@example.com" and t1["subject"] == "Re: Dinner plans", "row: %s" % t1)
+        state["p"] = attach_cmd(root, "--purpose", "Read the menu Bryan attached", "--thread", "7002", wait=False)
+    def private_refused(root, slice_):
+        p = state["p"]
+        out, _ = p.communicate(timeout=20)
+        got = json.loads(out.decode())
+        must(p.returncode == 2, "a private thread's attachments were not refused: %s" % out)
+        state["p"] = attach_cmd(root, "--purpose", "Read the menu Bryan attached", "--thread", "999", wait=False)
+        state["private"] = got
+    def unknown_refused(root, slice_):
+        p = state["p"]
+        out, _ = p.communicate(timeout=20)
+        got = json.loads(out.decode())
+        must(p.returncode == 2, "an unknown thread was not refused: %s" % out)
+        must(json.dumps(state["private"]).replace("7002", "999") == json.dumps(got),
+             "a private thread is refused differently from an unknown one: %s / %s" % (state["private"], got))
+        state["p"] = attach_cmd(root, "--purpose", "Read the menu Bryan attached", "--thread", "7001", wait=False)
+    def attach_review(root, slice_):
+        must("menu.txt" in slice_ and "private.jpg" not in slice_, "the review shows private files: " + slice_)
+        must("1 attachment of private messages left out" in slice_, "the human was not told: " + slice_)
+    def attach_sent(root, slice_):
+        p = state["p"]
+        out, err = p.communicate(timeout=20)
+        must(p.returncode == 0, "attachments exit %s: %s %s" % (p.returncode, out, err))
+        ans = json.loads(out.decode())
+        must([f["name"] for f in ans["files"]] == ["menu.txt"], "wrong files: %s" % ans["files"])
+        for f in glob.glob(os.path.join(os.environ["HOME"], "fingeronit-attachments", "*", "*")):
+            must("PRIVATE" not in open(f).read(), "a private attachment reached the agent folder")
+    steps = [
+        {"wait": "Waiting for agent requests", "check": waiting},
+        {"wait": "Approve with Touch ID? [y/N] ", "send": "y\r"},
+        {"wait": "Send this to the agent? [y/N] ", "check": reviewed, "send": "y\r"},
+        {"wait": "Sent."},
+        {"wait": "Waiting for agent requests", "check": sent},
+        {"wait": "Approve with Touch ID? [y/N] ", "send": "y\r"},
+        {"wait": "Refused, as if it had never been sent."},
+        {"wait": "Waiting for agent requests", "check": private_refused},
+        {"wait": "Refused an attachments request"},
+        {"wait": "Waiting for agent requests", "check": unknown_refused},
+        {"wait": "Approve with Touch ID? [y/N] ", "send": "y\r"},
+        {"wait": "Send these to the agent? [y/N] ", "check": attach_review, "send": "y\r"},
+        {"wait": "Sent. The files are in"},
+        {"wait": "Waiting for agent requests", "check": attach_sent, "send": "q"},
+        {"wait": "Desk closed."},
+    ]
+    code, text = drive(root, ["desk"], steps, 90)
+    must(code == 0, "desk exit %s" % code)
+    # With no private set at all, doctor fails and the desk refuses agents (fail closed).
+    os.remove(os.path.join(root, "lockenv.local.cfg"))
+    p = subprocess.run([root + "/fingeronit", "doctor"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    must("no private participants are set" in p.stdout, "doctor did not fail with no private set: %s" % p.stdout[-800:])
+    def unset_waiting(root, slice_):
+        state["p"] = ask_cmd(root, *ask, wait=False)
+    def unset_refused(root, slice_):
+        p = state["p"]
+        out, _ = p.communicate(timeout=20)
+        must(p.returncode == 2 and "private participants" in out.decode() and "7001" not in out.decode(),
+             "with no private set an ask was not refused: %s" % out)
+    code, text = drive(root, ["desk"], [
+        {"wait": "Waiting for agent requests", "check": unset_waiting},
+        {"wait": "Refused an agent request: no private participants are set."},
+        {"wait": "Waiting for agent requests", "check": unset_refused, "send": "q"},
+        {"wait": "Desk closed."}], 60)
+    must(code == 0, "desk exit %s" % code)
+
 def draft_cmd(root, *args, wait=True, stdin=None):
     import subprocess
     p = subprocess.Popen([os.path.join(root, "fingeronit"), "draft", *args],
@@ -2165,7 +2319,7 @@ if __name__ == "__main__":
      "hangup": hangup, "orphaned": orphaned, "owned-elsewhere": owned_elsewhere,
      "signin-gmail": signin_gmail, "login-cli": login_cli, "gmail-export": gmail_export,
      "gmail-session": gmail_session, "desk": desk, "drafts": drafts, "desk-gone": desk_gone, "desk-orphan": desk_orphan,
-     "local-nl": local_nl, "nudge": nudge, "sentcheck": sentcheck}[name](root)
+     "local-nl": local_nl, "nudge": nudge, "sentcheck": sentcheck, "private": private_desk}[name](root)
 PY
   chmod 700 "$1"
 }
@@ -2264,6 +2418,12 @@ root="$ROOT"
 python3 "$root/drive.py" "$root" signin
 python3 "$root/drive.py" "$root" desk
 pass "agents: narrow asks only, the human approves each with Touch ID, sees results first, failures retried"
+
+make_root
+root="$ROOT"
+python3 "$root/drive.py" "$root" signin
+python3 "$root/drive.py" "$root" private
+pass "private participants: their messages never reach an agent; mixed threads keep the rest; only the human sees what was withheld"
 
 make_root
 root="$ROOT"

@@ -31,7 +31,7 @@ TOUCH="$BIN/finger-touch"
 LIVE="$ROOT/var/live"
 INSTANCES="$ROOT/var/instances"
 DEFAULT_NAME="temp"
-FINGERONIT_VERSION="0.7.0"
+FINGERONIT_VERSION="0.8.0"
 SELF_MTIME="$(stat -f %m "$BIN/fingeronit" 2>/dev/null || printf 0)"
 EXAMPLE_SENDER="news@example.com"
 EXPORT_AUTO=0
@@ -43,6 +43,8 @@ EXPORT_KIND=""
 EXPORT_DEST=""
 EXPORT_OPEN=0
 EXPORT_CLEAN=1
+EXPORT_PRIVATE=0
+EXPORT_PRIVATE_SKIPPED=0
 CLEAN_LIVE=0
 IN_MENU=0
 PICKER_STTY=""
@@ -63,6 +65,8 @@ ATTACH_PY="$ROOT/lib/attach.py"
 # Where approved attachments land for agents to read. Only what your human approved goes here.
 AGENT_FILES="${FINGERONIT_AGENT_FILES:-$HOME/fingeronit-attachments}"
 THREAD_PY="$ROOT/lib/thread.py"
+# Messages only among your private participants (lockenv.cfg) never reach an agent.
+PRIVATE_PY="$ROOT/lib/private.py"
 LOCAL_PY="$ROOT/lib/local.py"
 NUDGE_PY="$ROOT/lib/nudge.py"
 DESK_DIR="/private/tmp/fingeronit-desk.$(id -u)"
@@ -929,7 +933,9 @@ password), and nowhere else. Each instance is one provider.
   fingeronit export [name]             the export questions, without the menu
   fingeronit export --from A [--from B] [--days N | --all-time] [--md|--pdf|--both] [--full]
   fingeronit export --with A    everything to and from A, with your drafts to A
-                [--to DIR] [--open]
+                [--to DIR] [--open] [--respect-private]
+                                   --respect-private leaves out messages only among
+                                   your private participants, as agents get mail
                                    every thread from A or B, straight through
   fingeronit --autopilot-test          export every thread from the example sender
                                    in the past 14 days as md and pdf, then open it
@@ -1069,6 +1075,20 @@ doctor_provider() {
   provider_load "$name"
 }
 
+# The private participants: mail only among them never reaches an agent.
+doctor_private() {
+  local out level text
+  if [[ ! -f "$PRIVATE_PY" ]]; then
+    doctor_line bad "lib/private.py is missing. The desk cannot screen private mail."
+    return 0
+  fi
+  out="$(private_py doctor "$ROOT/lockenv.cfg" 2> /dev/null)" || out=""
+  [[ -n "$out" ]] || { doctor_line bad "lib/private.py could not read lockenv.cfg"; return 0; }
+  while IFS=$'\t' read -r level text; do
+    doctor_line "$level" "$text"
+  done <<< "$out"
+}
+
 cmd_doctor() {
   local name="${1:-$DEFAULT_NAME}" want got key ver
   need_name "$name"
@@ -1095,6 +1115,7 @@ cmd_doctor() {
     doctor_line warn "cupsfilter missing. Markdown still works, pdf will not."
   fi
   doctor_keeper
+  doctor_private
   if old_login_found; then
     doctor_line bad "an older HEY CLI login sits outside this box (~/.config/hey-cli or a keychain item named hey). Run fingeronit clean-old."
   else
@@ -2072,9 +2093,19 @@ export_one_thread() {
   local part adir aid names status f base
   part="$LIVE/tmp/part.md"
   set +e
+  if [[ "$EXPORT_PRIVATE" -eq 1 ]]; then
+    READ_PRIVATE="$ROOT/lockenv.cfg"
+  fi
   read_thread_text "$part" "$id" "$EXPORT_CLEAN"
   status=$?
+  READ_PRIVATE=""
   set -e
+  # --respect-private: a thread of private messages only is left out whole.
+  if [[ "$EXPORT_PRIVATE" -eq 1 && "$status" -eq 0 && -f "$part" && -z "$(tr -d '[:space:]' < "$part")" ]]; then
+    shred_path "$part"
+    EXPORT_PRIVATE_SKIPPED=$((EXPORT_PRIVATE_SKIPPED + 1))
+    return 0
+  fi
   {
     printf '## %s\n\n' "$subj"
     printf 'At: %s\n\n' "$at"
@@ -2091,8 +2122,19 @@ export_one_thread() {
   mkdir -p "$adir"
   chmod 700 "$dest/attachments" "$adir"
   set +e
-  run_hey mail attachment list "$id" --json | python3 -I -c "$ATTS_PY" > "$LIVE/tmp/atts.txt"
-  status="${PIPESTATUS[0]}"
+  if [[ "$EXPORT_PRIVATE" -eq 1 ]]; then
+    # Only the attachments of messages that are not private.
+    run_hey mail thread read "$id" --json > "$LIVE/tmp/pthread.json" 2> /dev/null \
+      && run_hey mail attachment list "$id" --json > "$LIVE/tmp/plist.json" 2> /dev/null \
+      && private_py attachments "$ROOT/lockenv.cfg" "$LIVE/tmp/pthread.json" "$LIVE/tmp/plist.json" "$LIVE/tmp/atts.txt" > /dev/null
+    status=$?
+    [[ "$status" -eq 3 ]] && status=0
+    shred_path "$LIVE/tmp/pthread.json"
+    shred_path "$LIVE/tmp/plist.json"
+  else
+    run_hey mail attachment list "$id" --json | python3 -I -c "$ATTS_PY" > "$LIVE/tmp/atts.txt"
+    status="${PIPESTATUS[0]}"
+  fi
   set -e
   if [[ "$status" -eq 0 && -f "$LIVE/tmp/atts.txt" ]]; then
     local stage="$adir/.fingeronit-stage" target fbase fext k
@@ -2405,7 +2447,7 @@ cmd_export() {
   } > "$outmd"
   chmod 600 "$outmd"
   printf 'Writing %s %s...\n' "$count" "$([[ "$count" -eq 1 ]] && printf thread || printf threads)" > /dev/tty
-  EXPORT_READ_FAIL=0 EXPORT_ATT_SAVED=0 EXPORT_ATT_SAME=0 EXPORT_ATT_FAIL=0
+  EXPORT_READ_FAIL=0 EXPORT_ATT_SAVED=0 EXPORT_ATT_SAME=0 EXPORT_ATT_FAIL=0 EXPORT_PRIVATE_SKIPPED=0
   local done_n=0
   i=0
   while [[ "$i" -lt "$n" ]]; do
@@ -2450,6 +2492,10 @@ cmd_export() {
     printf 'Exported 1 thread.\n' > /dev/tty
   else
     printf 'Exported %s threads.\n' "$count" > /dev/tty
+  fi
+  if [[ "$EXPORT_PRIVATE_SKIPPED" -gt 0 ]]; then
+    printf '%s of them held only private messages and %s left out (--respect-private).\n' \
+      "$EXPORT_PRIVATE_SKIPPED" "$([[ "$EXPORT_PRIVATE_SKIPPED" -eq 1 ]] && printf was || printf were)" > /dev/tty
   fi
   if [[ "$EXPORT_READ_FAIL" -gt 0 ]]; then
     printf '%s%s could not be read. The file marks each one "Could not read this thread."%s\n' \
@@ -3158,7 +3204,7 @@ cmd_menu() {
 
 # fingeronit export [--from ADDR | --with ADDR]... [--days N | --all-time] [--md|--pdf|--both] [--full]
 # --with gathers everything to and from the address, drafts included.
-#               [--to DIR] [--open] [--instance NAME] [--autopilot-test]
+#               [--to DIR] [--open] [--respect-private] [--instance NAME] [--autopilot-test]
 # Any --from makes it run straight through: every thread, no picker.
 export_reset() {
   EXPORT_AUTO=0
@@ -3169,6 +3215,8 @@ export_reset() {
   EXPORT_DEST=""
   EXPORT_OPEN=0
   EXPORT_CLEAN=1
+  EXPORT_PRIVATE=0
+  EXPORT_PRIVATE_SKIPPED=0
 }
 
 cmd_export_flags() {
@@ -3189,6 +3237,7 @@ cmd_export_flags() {
       --both) EXPORT_KIND=both ;;
       --clean) EXPORT_CLEAN=1 ;;
       --full) EXPORT_CLEAN=0 ;;
+      --respect-private) EXPORT_PRIVATE=1 ;;
       --to) [[ "$#" -ge 2 ]] || { fail "--to needs a folder" || return; return; }; EXPORT_DEST="$2"; shift ;;
       --open) EXPORT_OPEN=1 ;;
       --instance) [[ "$#" -ge 2 ]] || { fail "--instance needs a name" || return; return; }; name="$2"; shift ;;
@@ -3225,6 +3274,9 @@ cmd_export_flags() {
 
 job_py() { "$PYTHON3" -I "$JOB_PY" "$@"; }
 thread_py() { "$PYTHON3" -I "$THREAD_PY" "$@"; }
+private_py() { "$PYTHON3" -I "$PRIVATE_PY" "$@"; }
+# Set to lockenv.cfg's path to leave private messages out of read_thread_text.
+READ_PRIVATE=""
 local_py() { "$PYTHON3" -I "$LOCAL_PY" "$@"; }
 
 # Read one thread as JSON (From, To, Cc, Bcc per message) and write it as text.
@@ -3233,6 +3285,7 @@ read_thread_text() {
   local out="$1" tid="$2" clean="$3" how="${4:-}" raw="$1.json" st=0
   local -a flags=()
   [[ "$clean" == 1 ]] && flags=(--clean)
+  [[ -n "$READ_PRIVATE" ]] && flags+=(--private "$READ_PRIVATE")
   set +e
   if [[ "$how" == try ]]; then
     desk_try "$raw" mail thread read "$tid" --json
@@ -3310,6 +3363,13 @@ invisible characters are stripped, the way bleach strips them. A quote of mail
 not in the thread is kept. Your budget goes to new words.
 --full    keep every quoted copy and the raw text instead. Only when you need it.
 
+Messages only among your private participants (lockenv.cfg) are never sent to agents.
+They are left out before anything is listed or counted against --chars; a
+thread of only such messages is left out whole. A quote of one is removed
+("[quoted message removed]"), or with --full the quoting message is left out.
+Each lookup says how many messages were left out ("withheld_private"), nothing
+more. No flag or field changes this.
+
 --check only checks the request and prints what your human would read.
 --wait is how long to wait for them (default 600 seconds).
 
@@ -3357,7 +3417,7 @@ cmd_ask() {
       *) rest+=("$1"); shift ;;
     esac
   done
-  [[ -f "$JOB_PY" ]] || { ask_out "lib/job.py is missing" 4; return; }
+  [[ -f "$JOB_PY" && -f "$PRIVATE_PY" ]] || { ask_out "lib/job.py or lib/private.py is missing" 4; return; }
   set +e
   if [[ "$from_json" -eq 1 ]]; then
     [[ "${#rest[@]}" -eq 0 ]] || { set -e; ask_out "--json reads the whole request from stdin; give no other flags" 2; return; }
@@ -3623,6 +3683,10 @@ ID is a thread id an approved ask sent you in the last 30 days. Anything else is
 refused. Your human approves the fetch with Touch ID at the desk, then sees each
 file's name, size and hash, and decides whether they go to you.
 
+Messages only among your private participants (lockenv.cfg) are never sent to agents.
+Only the files of the thread's other messages come; a thread of only such
+messages is refused like one you were never sent.
+
 Answer: {"ok": true, "thread": "123", "folder": "$AGENT_FILES/123-ab12cd",
   "files": [{"name", "path", "bytes", "sha256"}], "note": "..."}
 Read the files at those paths. A thread with no attachments answers with no files.
@@ -3810,8 +3874,39 @@ desk_try() {
 
 # Open the door for one approved request, run its searches, shut the door.
 # What comes back waits in DESK_ANSWER until you decide.
+# Read each candidate thread of lookup $2 and screen it (lib/private.py): its
+# private messages are dropped before anything is listed, counted or read, and
+# a thread left empty is dropped whole. Stops once one more thread than --max
+# is kept, so "more_matched" never counts a private thread.
+desk_screen() {
+  local work="$1" i="$2" max kept=0 tid at rest line
+  max="$(job_py max "$i" < "$work/job.json")" || max=0
+  : > "$work/j$i.txt"
+  while IFS=$'\t' read -r -u 4 tid at rest; do
+    [[ "$kept" -gt "$max" ]] && break
+    [[ -n "$at" && "$tid" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || continue
+    # A thread an earlier lookup already read is read once.
+    if [[ ! -s "$work/j_$tid.json" ]]; then
+      if ! desk_try "$work/j_$tid.json" mail thread read "$tid" --json; then
+        shred_path "$work/j_$tid.json"
+        printf 'U\n' >> "$work/j$i.txt"
+        continue
+      fi
+    fi
+    line="$(printf '%s\t%s\t%s\n' "$tid" "$at" "$rest" \
+      | private_py judge "$ROOT/lockenv.cfg" "$work/job.json" "$i" "$work/j_$tid.json" "$work/t${i}_$tid.md" 2> /dev/null)" || line=""
+    # A thread that could not be screened is not sent.
+    [[ "$line" == K$'\t'* || "$line" == D$'\t'* ]] || line="U"
+    printf '%s\n' "$line" >> "$work/j$i.txt"
+    [[ "$line" == K$'\t'* ]] && kept=$((kept + 1))
+  done 4< "$work/c$i.tsv"
+  private_py rows "$work/job.json" "$i" < "$work/j$i.txt" > "$work/l$i.tsv" 2> /dev/null \
+    || printf 'ERROR\n' > "$work/l$i.tsv"
+}
+
+DESK_PRIVATE=""
 desk_run() {
-  local name="$1" job="$2" work reason n i st line tid at rest want seen="" clean
+  local name="$1" job="$2" work reason n i st line tid at rest
   local -a sargs
   work="$LIVE/desk"
   DESK_ANSWER=""
@@ -3833,7 +3928,6 @@ desk_run() {
     return 4
   fi
   n="$(printf '%s' "$job" | job_py count)"
-  clean="$(printf '%s' "$job" | job_py clean)"
   i=0
   while [[ "$i" -lt "$n" ]]; do
     sargs=()
@@ -3844,24 +3938,16 @@ desk_run() {
     desk_try "$work/s$i.json" mail search "${sargs[@]}" --json
     st=$?
     set -e
-    if [[ "$st" -ne 0 ]] || ! job_py pick "$work/job.json" "$i" < "$work/s$i.json" > "$work/l$i.tsv"; then
+    if [[ "$st" -ne 0 ]] || ! job_py pick "$work/job.json" "$i" candidates < "$work/s$i.json" > "$work/c$i.tsv"; then
       printf 'ERROR\n' > "$work/l$i.tsv"
+    else
+      desk_screen "$work" "$i"
     fi
     shred_path "$work/s$i.json"
-    want="$(printf '%s' "$job" | job_py want "$i")"
-    if [[ "$want" == read ]]; then
-      while IFS=$'\t' read -r -u 4 tid at rest; do
-        [[ -n "$at" && "$tid" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || continue
-        # A thread an earlier lookup already read is sent once.
-        [[ " $seen " == *" $tid "* ]] && continue
-        seen="$seen $tid"
-        read_thread_text "$work/t${i}_$tid.md" "$tid" "$clean" try \
-          || shred_path "$work/t${i}_$tid.md"
-      done 4< "$work/l$i.tsv"
-    fi
     i=$((i + 1))
   done
   DESK_ANSWER="$(job_py answer "$work/job.json" "$work" "$ROOT/lockenv.cfg")" || DESK_ANSWER=""
+  DESK_PRIVATE="$(private_py note "$work/job.json" "$work" 2> /dev/null)" || DESK_PRIVATE=""
   shred_path "$work"
   close_door || exit 1
   printf 'The door is shut again.\n'
@@ -3917,6 +4003,13 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
   fi
   req="$(printf '%s' "$raw" | "$PYTHON3" -I -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("job")))' 2> /dev/null || printf 'null')"
   kind="$(printf '%s' "$raw" | "$PYTHON3" -I -c 'import json,sys; k = json.load(sys.stdin).get("kind", "ask"); print(k if k in ("ask", "draft", "sent", "attach") else "")' 2> /dev/null || true)"
+  # No private set: nothing is screened as you would want, so no mail goes out.
+  if [[ "$kind" == ask || "$kind" == attach || "$kind" == sent ]] && ! private_py ready "$ROOT/lockenv.cfg" 2> /dev/null; then
+    desk_reply "$id" 2 '{"ok": false, "refused": "your human has not named their private participants yet, so no mail can be sent; ask them to run fingeronit doctor"}'
+    printf '\nRefused an agent request: no private participants are set. Add to lockenv.local.cfg:\n  private_participants = you@example.com, partner@example.com\n'
+    desk_waiting
+    return 0
+  fi
   if [[ "$kind" == draft ]]; then
     desk_take_draft "$id" "$waiter" "$req"
     return 0
@@ -3974,6 +4067,10 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
   done
   printf '\n\033[1mThis is what would go to the agent:\033[0m\n'
   printf '%s' "$DESK_ANSWER" | job_py review
+  if [[ -n "$DESK_PRIVATE" ]]; then
+    printf '\n\033[1mWithheld as private, for you only (the agent gets the counts):\033[0m\n%s\n' "$DESK_PRIVATE"
+  fi
+  DESK_PRIVATE=""
   printf '\n'
   yn=""
   ask yn "Send this to the agent? [y/N] " || yn=""
@@ -4179,8 +4276,10 @@ desk_run_sent() {
       fi
       for tid in ${ids[@]+"${ids[@]}"}; do
         [[ "$tid" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || continue
-        if desk_try "$work/t$i.json" mail thread read "$tid" --json; then
-          tfiles+=("$work/t$i.json")
+        # A private message is not evidence: it is taken out before the check.
+        if desk_try "$work/t$i.json" mail thread read "$tid" --json \
+          && private_py strip "$ROOT/lockenv.cfg" "$work/t$i.json" > "$work/k$i.json" 2> /dev/null; then
+          tfiles+=("$work/k$i.json")
         fi
         i=$((i + 1))
       done
@@ -4265,10 +4364,12 @@ desk_take_sent() {
 # An agent's attachments request: fetch one thread's attachments into
 # DESK_ATTACH_DIR, a private folder outside the door's scratch.
 DESK_ATTACH_DIR=""
+DESK_ATTACH_HELD=0
 desk_run_attach() {
-  local name="$1" job="$2" work reason st tid aid n=0 got=0
+  local name="$1" job="$2" work reason st tid aid n=0 got=0 pst
   work="$LIVE/desk"
   DESK_ATTACH_DIR=""
+  DESK_ATTACH_HELD=0
   acquire "$name" || return 4
   mkdir -p "$work/files"
   chmod 700 "$work" "$work/files"
@@ -4287,9 +4388,19 @@ desk_run_attach() {
   fi
   tid="$(printf '%s' "$job" | json_get thread)"
   set +e
-  if desk_try "$work/list.json" mail attachment list "$tid" --json; then
+  # Only the attachments of kept messages: the thread is screened first.
+  if desk_try "$work/thread.json" mail thread read "$tid" --json \
+    && desk_try "$work/list.json" mail attachment list "$tid" --json; then
     got=1
-    python3 -I -c "$ATTS_PY" < "$work/list.json" > "$work/ids.txt"
+    pst=0
+    DESK_ATTACH_HELD="$(private_py attachments "$ROOT/lockenv.cfg" "$work/thread.json" "$work/list.json" "$work/ids.txt" 2> /dev/null)" || pst=$?
+    [[ "$DESK_ATTACH_HELD" =~ ^[0-9]+$ ]] || DESK_ATTACH_HELD=0
+    if [[ "$pst" -eq 3 ]]; then
+      got=2
+    elif [[ "$pst" -ne 0 ]]; then
+      got=0
+    fi
+    [[ "$got" -eq 1 ]] || : > "$work/ids.txt"
     while IFS= read -r aid; do
       [[ -n "$aid" ]] || continue
       safe_export_id "$aid" || continue
@@ -4304,6 +4415,7 @@ desk_run_attach() {
     done < "$work/ids.txt"
   fi
   set -e
+  shred_path "$work/thread.json"
   shred_path "$work/list.json"
   shred_path "$work/ids.txt"
   # The files leave the door's scratch before the door shuts (shutting shreds it).
@@ -4315,6 +4427,7 @@ desk_run_attach() {
   shred_path "$work"
   close_door || exit 1
   printf 'The door is shut again.\n'
+  [[ "$got" -eq 2 ]] && return 6
   [[ "$got" -eq 1 ]] || return 4
 }
 
@@ -4349,6 +4462,14 @@ desk_take_attach() {
     st=0
     desk_run_attach "$DESK_NAME" "$job" || st=$?
     [[ "$st" -eq 0 ]] && break
+    if [[ "$st" -eq 6 ]]; then
+      # Every message in it is private: the agent hears what it hears of a thread it was never sent.
+      desk_reply "$id" 2 "$(attach_py not-shown "$(printf '%s' "$job" | json_get thread)" || true)"
+      audit "$DESK_NAME" desk attach-private "request=$id"
+      printf 'Every message in that thread is among your private participants. Refused, as if it had never been sent.\n'
+      desk_waiting
+      return 0
+    fi
     yn=""
     if kill -0 "$waiter" 2> /dev/null; then
       ask yn "$(printf 'That did not run: %s. Try again? [y/N] ' "$(desk_failed_text "$st")")" || yn=""
@@ -4363,6 +4484,9 @@ desk_take_attach() {
   out="$(printf '%s' "$job" | attach_py files "$DESK_ATTACH_DIR")"
   printf '\n\033[1mThis is what would go to the agent:\033[0m\n'
   printf '%s' "$out" | attach_py show
+  if [[ "$DESK_ATTACH_HELD" -gt 0 ]]; then
+    printf '  (%s attachment%s of private messages left out; the agent is not told)\n' "$DESK_ATTACH_HELD" "$([[ "$DESK_ATTACH_HELD" -eq 1 ]] || printf s)"
+  fi
   printf '\n'
   yn=""
   ask yn "Send these to the agent? [y/N] " || yn=""
@@ -4681,7 +4805,7 @@ cmd_desk() {
   need_name "$name"
   provider_load "$name"
   need_tools
-  [[ -f "$JOB_PY" && -f "$DRAFT_PY" && -f "$THREAD_PY" && -f "$NUDGE_PY" ]] || die "lib/job.py, lib/draft.py, lib/thread.py or lib/nudge.py is missing"
+  [[ -f "$JOB_PY" && -f "$DRAFT_PY" && -f "$THREAD_PY" && -f "$NUDGE_PY" && -f "$PRIVATE_PY" ]] || die "lib/job.py, lib/draft.py, lib/thread.py, lib/nudge.py or lib/private.py is missing"
   [[ -f "$(instance_dir "$name")/sealed.box" ]] || die "instance $name has no seal. Sign in first: fingeronit login"
   DESK_NAME="$name"
   desk_open

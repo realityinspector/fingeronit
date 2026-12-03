@@ -80,6 +80,7 @@ Through the keeper, `gmail` may do only: `search`, `thread read`, `attachment li
 - **Every message shows From, To, Cc and Bcc** (Bcc is known only for mail you sent).
 - **Clean by default.** Each reply's quoted copy of earlier messages in the same thread becomes `[quoted earlier message removed]`, and HTML, images, tracking pixels and invisible characters are stripped, the way bleach strips them. A quote of mail that is not in the thread is kept. `--full` keeps everything as it came.
 - **Attachments** are saved beside the file. The same file attached twice is saved once, and a different file with the same name becomes `name (2).ext`.
+- **`--respect-private`** leaves out messages only among your private participants, the way agents get mail (below): a thread of only such messages is left out whole, and so are the attachments of private messages. Off by default: an export is yours.
 - **Temporary by default.** Exports go to `~/fingeronit-export` (not synced by iCloud), and are deleted when fingeronit closes. First fingeronit lists what is there and asks you to move out what you want to keep: `o` opens Finder, `d` deletes. Ctrl-C does not skip that question. A folder you pick yourself with `--to` is left alone.
 - **If the terminal dies.** Closing the window, Terminal crashing, or the idle timer deletes the exports with no question, and reseals any open door. A fingeronit killed outright (`kill -9`, power loss) cannot clean up, so the next fingeronit you start sees exports whose owner is gone, says so, and deletes them when it closes. Exports owned by a fingeronit still running in another terminal are left to that one. A dropped network only marks the threads it could not read; the door still reseals, because that needs no network.
 
@@ -88,17 +89,17 @@ Through the keeper, `gmail` may do only: `search`, `thread read`, `attachment li
 | Command | What it does |
 | --- | --- |
 | `fingeronit` | The menu. |
-| `fingeronit export --from ADDR [--from ADDR2] [--days N \| --all-time] [--md \| --pdf \| --both] [--full] [--to DIR] [--open]` | Export mail from one or more senders, no questions. |
+| `fingeronit export --from ADDR [--from ADDR2] [--days N \| --all-time] [--md \| --pdf \| --both] [--full] [--to DIR] [--open] [--respect-private]` | Export mail from one or more senders, no questions. `--respect-private` leaves out messages only among your private participants. |
 | `fingeronit export --with ADDR ...` | The same, for everything to and from the address, drafts included. |
 | `fingeronit run -- box list` | One provider command, then shut. |
 | `fingeronit session` | A shell where `hey` (or `gmail`) works until `exit`. |
 | `fingeronit status` | Provider, seal, door and keeper state. Never unlocks. |
-| `fingeronit doctor` | Checks the hey binary's checksum, the flags fingeronit relies on in each provider, and tools. Skips Gmail with a clear line if `lib/providers/gmail.py` is missing. Never unlocks. Run it after HEY or gmail.py changes. |
+| `fingeronit doctor` | Checks the hey binary's checksum, the flags fingeronit relies on in each provider, and tools. Lists your private participants, and fails when none are set. Skips Gmail with a clear line if `lib/providers/gmail.py` is missing. Never unlocks. Run it after HEY or gmail.py changes. |
 | `fingeronit login [--provider hey\|gmail] [--client FILE] [NAME]` | Sign in. The default instance is `temp`, the default provider `hey`. `--client` is your Google OAuth client file, for Gmail. |
 | `fingeronit nl "find my Hyatt rewards number"` | Plain language, through a model on this Mac (Ollama). You see the exact command and say yes; a search needs Touch ID; an answer must be quoted from the mail. See [docs/local.md](docs/local.md). |
 | `fingeronit find --sender WHO [--about WORDS] [--read]` | Your own search, by address, domain or name, with Touch ID. `--help` lists the flags. |
 | `fingeronit desk [NAME]` | Lets agents ask. You approve each request with Touch ID, then choose whether its results go to the agent. |
-| `fingeronit ask ...` | For agents: one narrow lookup, waiting on your approval. `--help` lists the rules. |
+| `fingeronit ask ...` | For agents: one narrow lookup, waiting on your approval. Messages only among your private participants are never sent. `--help` lists the rules. |
 | `fingeronit draft ...` | For agents: one HEY draft, with attachments, waiting on your approval. It never sends. |
 | `fingeronit attachments --thread ID` | For agents: the attachments of a thread an approved ask sent them. Waits on your approval; you see each file before it goes. |
 | `fingeronit sent --draft-id ID` | For agents: was a draft fingeronit saved later sent? Waits on your approval; returns a state and a time, no mail. |
@@ -158,6 +159,24 @@ Point an agent at this repo and say "set it up and use it". The agent can build 
 
 4. **You decide, twice.** The desk shows the purpose and each lookup in plain words. `y` raises Touch ID with a four-letter code that the desk also shows. The door opens for that request alone, runs only its searches, and shuts. Then you see each thread's date, sender and subject, and choose whether it goes to the agent.
 5. **The agent gets JSON:** each thread's id, date, sender and subject, plus text with `--read`. Attachments are not included; the agent asks for them separately (below).
+
+**Private participants.** Messages only among your private participants are never sent to agents. Name them in `lockenv.local.cfg` (not in git):
+
+```
+private_participants = you@example.com, partner@example.com
+private_set.family = you@example.com, sibling@example.com
+```
+
+- **What is private.** A message is private when every address in its From, To, Cc and Bcc is in one set. You and your partner alone: private. The same message with anyone else on it, even in Bcc: not private. Addresses are compared in lower case, without display names; for Gmail addresses, dots and `+tags` are ignored.
+- **Per message, not per thread.** In a thread with other people, only the private messages are dropped and the rest are kept. A thread left with no messages is dropped whole, with its id, subject and date. A thread's date, sender and subject come from the messages that are kept.
+- **Before anything else.** The desk reads each matching thread and screens it before listing, counting toward `--max` or `more_matched`, or splitting the `--chars` budget, so private mail takes no budget and leaves no trace in the numbers. It stops reading once it has one more kept thread than `--max`.
+- **Quotes too.** A kept message that quotes a private one ("On ... wrote:", a forwarded or Original Message block, `> ` lines) loses that quote in clean text (`[quoted message removed]`). With `--full`, the quoting message is left out whole.
+- **Fails closed.** A message whose headers are missing or cannot be read is withheld, and so is a thread that cannot be read or screened.
+- **What the agent learns.** Each lookup says `"withheld_private": N`, a count of messages and nothing else.
+- **What you see.** After the search, the desk shows you each withheld message's sender, subject and date, on your screen only.
+- **Attachments and sent checks.** `attachments` brings only the files of kept messages; a thread of only private messages is refused with the same words as a thread the agent was never sent. `sent` never counts a private message as proof that a draft went out.
+- **Only you set it.** No agent flag or JSON field touches it, and unknown fields are refused. No address is built into the code. With no private set at all, the desk refuses agent requests and `fingeronit doctor` fails, until you add one (in `lockenv.local.cfg`, so it stays out of git). `doctor` lists the active sets.
+- **Your own commands are not filtered.** `find`, `export`, `nl`, `session` and `run` are yours; `export --respect-private` opts in.
 
 **What an agent may ask for.** A request is wrapped so it cannot grow:
 
@@ -231,6 +250,7 @@ bin/fingeronit attachments --purpose "Read the signed lease Christine attached" 
 
 - **Only a thread the agent was already shown.** The thread id must come from an ask you approved and sent in the last 30 days. Any other id is refused before you are asked.
 - **You decide, twice.** The desk shows the purpose and the thread; `y` raises Touch ID. The door opens, the desk saves that thread's attachments into a private folder, and the door shuts. Then you see each file's name, size and hash and choose whether they go to the agent.
+- **Never a private message's files.** The thread is screened first: attachments of private messages are left out (you are told how many), and a thread of only private messages is refused as if it had never been sent.
 - **Where they land.** On yes, the files are copied to `~/fingeronit-attachments/THREAD-ID/` (mode 700) and the agent gets their paths, sizes and hashes. On no, the review copy is shredded. The same bytes attached twice come once; at most 50 files. Delete that folder whenever you like.
 
 **Nudges.** A desk left open in another window is easy to miss, so it nudges you while a request waits: a macOS notification (`terminal-notifier` if installed, else `osascript`) and the terminal bell. It nudges when the request arrives, again every few minutes, and once more shortly before the agent's own `--wait` runs out ("draft 3f2a9c times out in 60 s").
@@ -256,6 +276,7 @@ bin/fingeronit attachments --purpose "Read the signed lease Christine attached" 
 | Injected code skipping Touch ID: `bin/build` signs with the hardened runtime. | Exports, while they exist. Deleted files can survive in Spotlight, Time Machine snapshots, or APFS free space. |
 | Token printing and settings changes through `fingeronit run`. | The audit log under `var/instances`, which records times, senders and commands in plain text. |
 | An agent asking for more than one narrow lookup: `fingeronit ask` refuses it before you are asked, and the desk checks it again. | What you send an agent. Once sent, it is as private as the agent and its logs. |
+| Mail only among your private participants (`private_participants` in `lockenv.cfg`), from agents: the desk drops each such message before anything is listed, counted or sent. | Private words in a message that also has someone else on it, unless they are a quote of a private message. A private set names only the addresses you list. |
 | An agent sending mail: `fingeronit draft` only saves drafts, and you read each one before it is saved. | A draft you send without reading it again in HEY. |
 | A Touch ID prompt raised by another program: every prompt fingeronit raises shows a four-letter code that is also in your terminal. | An agent that can rewrite fingeronit's files or your shell before you run it. Keep this folder out of its write access. |
 
@@ -279,7 +300,9 @@ If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AG
 
 - **To get mail,** run `bin/fingeronit ask` (see [Let an agent use it](#let-an-agent-use-it)). Your human approves each request at their desk. Do not ask for more than the task needs.
 - **To leave an email for your human to send,** run `bin/fingeronit draft`. It never sends.
-- **You may also run** `bin/build`, `bin/fingeronit doctor`, `status`, `version`, `help`, and `ask`/`draft`/`sent` with `--help` or `--check`. (`sent` asks whether a draft you left was sent; see above.)
+- **To read a thread's attachments,** run `bin/fingeronit attachments --thread ID` with a thread an approved `ask` sent you.
+- **Private mail is not yours to see.** Messages only among your human's private participants never reach you; each lookup says how many in `withheld_private`. No flag turns this off.
+- **You may also run** `bin/build`, `bin/fingeronit doctor`, `status`, `version`, `help`, and `ask`/`draft`/`attachments`/`sent` with `--help` or `--check`. (`sent` asks whether a draft you left was sent; see above.)
 - **Do not** run any other `fingeronit` command, or `hey`, `gmail`, `finger-touch`, `finger-seal`, `lib/providers/gmail.py`, or anything in `libexec/`.
 - **Do not** read `var/`, audit logs, sealed files, `~/fingeronit-export`, `~/.config/hey-cli`, or `~/.config/fingeronit-gmail`.
 - **Do not** search or list the user's email any other way, and do not try to widen a request that was refused or said no to.
@@ -293,6 +316,9 @@ If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AG
 | `lib/keeper` | Holds an open login; runs `hey` or `gmail.py` only for its ticket (bash). Mirrors the provider table. |
 | `lib/providers/gmail.py` | The Gmail provider: a CLI with the same JSON shapes as `hey`'s, on `/usr/bin/python3`. |
 | `lib/job.py` | The shape of an agent request: checks it, describes it, turns it into searches, filters and trims the results. |
+| `lib/private.py` | The private-participant filter: which messages are private, quotes of them, and what is left of each thread, its attachments and sent checks. Tested by `tests/test_private.py`. |
+| `lib/draft.py` | An agent's draft and sent check: the rules, what you see, and what the agent gets back. Tested by `tests/test_draft.py`. |
+| `lib/attach.py` | An agent's attachments request: the rules, and the files' names, sizes and hashes. |
 | `lib/FingerTouch.swift` | Touch ID, the keychain key, seal and unseal. Builds `bin/finger-touch`. |
 | `lib/FingerSeal.swift` | Seals what the keeper holds. Builds `bin/finger-seal`. |
 | `bin/install-keeper` | Creates `_fingeronit`, installs the keeper (and `hey`, `gmail.py`), adds the sudoers rule. |
@@ -304,6 +330,7 @@ If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AG
 | `tests/test_job.py` | Unit tests for the agent request rules. |
 | `lib/thread.py` | Turns a thread's JSON into text: From/To/Cc/Bcc headers, and clean mode (the default; `--full` turns it off). Tested by `tests/test_thread.py`. |
 | `docs/gmail.md` | How to make your own Google OAuth client. |
+| `CHANGELOG.md` | What changed in each version. |
 | `lib/nudge.py` | The desk's nudges: a notification and the bell while a request waits, and the mark that tells a timed-out agent whether the desk showed it. Tested by `tests/test_nudge.py`. |
 | `lib/local.py`, `docs/local.md` | `fingeronit nl`: the local model's two small jobs, and the guide. Tested by `tests/test_local.py` against a fake Ollama. |
 | `lockenv.local.cfg` | Your own settings: the desk's "always allow" folders and `fingeronit nl` changes. Read after `lockenv.cfg`. Not in git. |

@@ -15,6 +15,7 @@ then are the files copied where the agent can read them.
                                safely; repeats of the same bytes kept once
   files DIR                    job JSON on stdin -> the answer JSON for DIR
   show                         answer JSON on stdin -> what your human reviews
+  not-shown ID                 the refusal for a thread the agent may not have (exit 2)
 Exit 2 with {"ok": false, "refused": ...} on a refusal.
 """
 import hashlib
@@ -82,12 +83,17 @@ def recent(path, seconds, now):
     return out
 
 
+def not_shown(thread):
+    """The one refusal for a thread the agent may not have: never shown, or (the
+    desk finds) every message in it is among your private participants."""
+    return "thread %s was never sent to you by an approved ask (in the last %d days)" % (thread, SHOWN_DAYS)
+
+
 def stage(job, shown, now=None):
     now = int(now if now is not None else time.time())
     job = check(job)
     if job["thread"] not in recent(shown, SHOWN_DAYS * 86400, now):
-        raise Refused("thread %s was never sent to you by an approved ask (in the last %d days)"
-                      % (job["thread"], SHOWN_DAYS))
+        raise Refused(not_shown(job["thread"]))
     return job
 
 
@@ -209,6 +215,8 @@ def main(argv):
             print(collect(rest[0], rest[1]))
         elif cmd == "files":
             print(json.dumps(files(json.loads(sys.stdin.read()), rest[0])))
+        elif cmd == "not-shown":
+            refuse(not_shown(rest[0]))
         elif cmd == "show":
             print(show(json.loads(sys.stdin.read())))
         else:

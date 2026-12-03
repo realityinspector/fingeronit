@@ -15,7 +15,10 @@ Clean mode (--clean) makes a long thread readable without repeating itself:
     do invisible characters (zero-width spaces, soft hyphens, preheader padding).
 
 Usage (python3 -I thread.py CMD ...):
-  render FILE [--clean]   the provider's `thread read --json` output -> Markdown
+  render FILE [--clean] [--private CFG]
+                          the provider's `thread read --json` output -> Markdown;
+                          with --private, messages only among the private
+                          participants in CFG (lib/private.py) are left out
   clean                   any text on stdin -> the same text, cleaned
 """
 import html
@@ -185,12 +188,23 @@ def entries_of(raw):
     return [e for e in data if isinstance(e, dict)]
 
 
-def render(raw, clean=False):
+def render(raw, clean=False, priv=None):
+    """priv: lib/private.py's sets. Given, private messages are left out (and
+    text that cannot be screened is not shown at all)."""
     try:
         entries = entries_of(raw)
     except ValueError:
+        if priv is not None:
+            return ""
         # Not JSON (an older provider): the text as it came, cleaned if asked.
         return strip_markup(raw) if clean else raw.rstrip("\n")
+    if priv is not None:
+        import private
+        entries, _ = private.screen(entries, priv, clean)
+    return render_entries(entries, clean)
+
+
+def render_entries(entries, clean=False):
     out, seen = [], set()
     for e in entries:
         sender = e.get("sender") or e.get("creator") or {}
@@ -214,7 +228,8 @@ def render(raw, clean=False):
                                                        if e.get("body_state") not in (None, "hydrated")
                                                        else "empty body")
         if clean:
-            body = strip_markup(body)
+            if not e.get("_stripped"):
+                body = strip_markup(body)
             whole = body
             body = drop_repeats(body, seen)
             seen |= known_lines(whole)
@@ -233,7 +248,11 @@ def main(argv):
     if argv[0] == "render" and len(argv) >= 2:
         with open(argv[1], encoding="utf-8", errors="replace") as f:
             raw = f.read(8000000)
-        sys.stdout.write(render(raw, "--clean" in argv[2:]) + "\n")
+        priv = None
+        if "--private" in argv[2:]:
+            import private
+            priv = private.load(argv[argv.index("--private") + 1])
+        sys.stdout.write(render(raw, "--clean" in argv[2:], priv) + "\n")
         return 0
     if argv[0] == "clean":
         sys.stdout.write(strip_markup(sys.stdin.read(8000000)) + "\n")

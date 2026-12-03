@@ -1,0 +1,9 @@
+# Changelog
+
+## 0.8.0 (2026-12-03)
+
+- **Private participants.** Messages whose From, To, Cc and Bcc are all in one private set (`private_participants`, `private_set.NAME` in `lockenv.cfg` or `lockenv.local.cfg`) never reach an agent. The desk screens every message of every matching thread before anything is listed, counted toward `--max` or `more_matched`, or given a share of `--chars`. Mixed threads keep their other messages; a thread with none left is dropped whole. Quotes of private messages are removed from clean text, and with `--full` the quoting message is withheld. Missing or unreadable headers are withheld. Agents get only `"withheld_private": N` per lookup; you see each withheld message's sender, subject and date at the desk.
+- `attachments` brings only the files of kept messages, and refuses a thread of only private messages with the same words as a thread never sent. `sent` ignores private messages as evidence.
+- `doctor` lists the active private sets, and fails when none is set. With none set, the desk refuses agent requests (fail closed). No address is built into the code; put yours in `lockenv.local.cfg`.
+- `export --respect-private` applies the same filter to your own export (opt in).
+- List-only lookups now read each candidate thread, to screen it.
