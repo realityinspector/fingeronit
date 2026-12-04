@@ -37,7 +37,7 @@ sudo bin/install-keeper    # optional, recommended: move the open login out of y
 | You type | What happens |
 | --- | --- |
 | `./fingeronit.sh` | Builds if needed, then the menu. |
-| `./fingeronit.sh desk` | Builds and signs in if needed, then the desk for agents. |
+| `./fingeronit.sh desk` | Builds and signs in if needed, then the desk for agents. Add `--lazy 8` for lazy-trusted mode (Touch ID only) for 8 hours. |
 | `./fingeronit.sh "find my Hyatt rewards number"` | Plain language, through a model on this Mac (`fingeronit nl`). |
 | `./fingeronit.sh setup` | Build, sign in, and check the local model, each only if needed. |
 | `./fingeronit.sh COMMAND ...` | Any fingeronit command, such as `doctor`, `status` or `export --from ADDR`. |
@@ -98,7 +98,7 @@ Through the keeper, `gmail` may do only: `search`, `thread read`, `attachment li
 | `fingeronit login [--provider hey\|gmail] [--client FILE] [NAME]` | Sign in. The default instance is `temp`, the default provider `hey`. `--client` is your Google OAuth client file, for Gmail. |
 | `fingeronit nl "find my Hyatt rewards number"` | Plain language, through a model on this Mac (Ollama). You see the exact command and say yes; a search needs Touch ID; an answer must be quoted from the mail. See [docs/local.md](docs/local.md). |
 | `fingeronit find --sender WHO [--about WORDS] [--read]` | Your own search, by address, domain or name, with Touch ID. `--help` lists the flags. |
-| `fingeronit desk [NAME]` | Lets agents ask. You approve each request with Touch ID, then choose whether its results go to the agent. |
+| `fingeronit desk [--lazy [HOURS]] [NAME]` | Lets agents ask. You approve each request with Touch ID, then choose whether its results go to the agent. |
 | `fingeronit ask ...` | For agents: one narrow lookup, waiting on your approval. Messages only among your private participants are never sent. `--help` lists the rules. |
 | `fingeronit draft ...` | For agents: one HEY draft, with attachments, waiting on your approval. It never sends. |
 | `fingeronit attachments --thread ID` | For agents: the attachments of a thread an approved ask sent them. Waits on your approval; you see each file before it goes. |
@@ -158,7 +158,7 @@ Point an agent at this repo and say "set it up and use it". The agent can build 
    ```
 
 4. **You decide, twice.** The desk shows the purpose and each lookup in plain words. `y` raises Touch ID with a four-letter code that the desk also shows. The door opens for that request alone, runs only its searches, and shuts. Then you see each thread's date, sender and subject, and choose whether it goes to the agent.
-   **Lazy-trusted mode.** Press `l` at the desk and give a number of hours (1 to 24). Until then, each agent request skips both `y` questions: the desk raises Touch ID straight away, and the prompt itself says what goes to the agent ("Send agent now: from bryan@example.com about plans, 30d, 3 with text"; drafts, attachments and sent checks say theirs). What the request gets goes straight to the agent; the desk still prints it. Keep sealed on the prompt is a no (the agent gets exit 3). The private filter still applies, a draft from a folder not yet allowed is allowed for that draft only, and nothing is retried. It ends by itself when the time is up, when you press `l` again, or when the desk closes; it lives only in the desk's memory, so no file or agent can turn it on. The audit log records it (`lazy-on`, `lazy=1`, `lazy-off`). Trade-off: you stop checking the four-letter code against the desk, so only the prompt's words tell you it is this desk's.
+   **Lazy-trusted mode.** Start the desk with `./fingeronit.sh desk --lazy 8` (or `--lazy` alone to be asked the hours), or type `LAZY` (or just `l`) at a running desk and give a number of hours (1 to 24). Until then, each agent request skips both `y` questions: the desk raises Touch ID straight away, and the prompt itself says what goes to the agent ("Send agent now: from bryan@example.com about plans, 30d, 3 with text"; drafts, attachments and sent checks say theirs). What the request gets goes straight to the agent; the desk still prints it. Keep sealed on the prompt is a no (the agent gets exit 3). The private filter still applies, a draft from a folder not yet allowed is allowed for that draft only, and nothing is retried. It ends by itself when the time is up, when you press `l` again, or when the desk closes; it lives only in the desk's memory, so no file or agent can turn it on. The audit log records it (`lazy-on`, `lazy=1`, `lazy-off`). Trade-off: you stop checking the four-letter code against the desk, so only the prompt's words tell you it is this desk's.
 5. **The agent gets JSON:** each thread's id, date, sender and subject, plus text with `--read`. Attachments are not included; the agent asks for them separately (below).
 
 **Private participants.** Messages only among your private participants are never sent to agents. Name them in `lockenv.local.cfg` (not in git):

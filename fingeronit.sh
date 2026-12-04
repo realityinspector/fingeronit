@@ -3,6 +3,7 @@
 #
 #   ./fingeronit.sh                          set up what is missing, then the menu
 #   ./fingeronit.sh desk [NAME]              set up what is missing, then the desk for agents
+#   ./fingeronit.sh desk --lazy [HOURS]      the same, in lazy-trusted mode (Touch ID only, 1-24 hours)
 #   ./fingeronit.sh "find my Hyatt number"   plain language, through a model on this Mac
 #   ./fingeronit.sh setup [NAME]             build, sign in, check the local model
 #   ./fingeronit.sh COMMAND ...              any fingeronit command (./fingeronit.sh help)
@@ -27,10 +28,23 @@ case "${1:-}" in
     exec "$fo"
     ;;
   desk)
-    name="${2:-temp}"
+    shift
+    name=temp
+    lazy=()
+    while [[ "$#" -gt 0 ]]; do
+      case "$1" in
+        --lazy|lazy|LAZY)
+          lazy=(--lazy)
+          if [[ "${2:-}" =~ ^[0-9]+$ ]]; then lazy+=("$2"); shift; fi
+          ;;
+        --lazy=*) lazy=("$1") ;;
+        *) name="$1" ;;
+      esac
+      shift
+    done
     "$fo" setup --desk "$name"
     printf '\nAgents point at: %s ask --help\n' "$fo"
-    exec "$fo" desk "$name"
+    exec "$fo" desk ${lazy[@]+"${lazy[@]}"} "$name"
     ;;
   setup)
     shift

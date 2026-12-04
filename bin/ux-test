@@ -1906,7 +1906,7 @@ def lazy_desk(root):
     """Lazy-trusted mode: a key at the desk, up to 24 hours, Touch ID only, the
     prompt names what goes to the agent, Cancel is a no, and it ends by itself."""
     import json
-    hour = 15
+    hour = 30
     os.environ["FINGERONIT_LAZY_HOUR_SECONDS"] = str(hour)
     with open(os.path.join(root, "lockenv.local.cfg"), "w") as f:
         f.write("private_participants = me@example.com, Partner.Person+x@example.org, partner.person@example.org\n")
@@ -1976,11 +1976,11 @@ def lazy_desk(root):
         out, _ = state["p"].communicate(timeout=20)
         must(state["p"].returncode == 3, "a no after lazy mode was not passed on: %s" % out)
     steps = [
-        {"wait": "l turns on lazy-trusted mode", "send": "l"},
+        {"wait": "Type LAZY (or just l)", "send": "l"},
         {"wait": "(1-24, Enter = not now)? ", "send": "25\r"},
         {"wait": "Not turned on."},
-        {"wait": "l turns on lazy-trusted mode", "send": "l"},
-        {"wait": "(1-24, Enter = not now)? ", "send": "3\r"},
+        {"wait": "Type LAZY (or just l)", "send": "LAZY\r"},
+        {"wait": "LAZY: for how many hours (1-24, Enter = not now)? ", "send": "3\r"},
         {"wait": "Lazy-trusted mode is on for 3 hours."},
         {"wait": "l ends it now.", "check": turned_on},
         {"wait": "Lazy-trusted: no y needed."},
@@ -1993,14 +1993,32 @@ def lazy_desk(root):
         {"wait": "Draft saved in HEY. It was not sent."},
         {"wait": "l ends it now.", "check": drafted},
         {"wait": "Lazy-trusted mode is off"},
-        {"wait": "l turns on lazy-trusted mode", "check": back},
+        {"wait": "Type LAZY (or just l)", "check": back},
         {"wait": "Approve with Touch ID? [y/N] ", "send": "n\r"},
         {"wait": "Said no. The agent was told."},
-        {"wait": "l turns on lazy-trusted mode", "check": strict_no, "send": "q"},
+        {"wait": "Type LAZY (or just l)", "check": strict_no, "send": "q"},
         {"wait": "Desk closed."},
     ]
-    code, text = drive(root, ["desk"], steps, 150)
+    code, text = drive(root, ["desk"], steps, 240)
     must(code == 0, "desk exit %s" % code)
+    # From the command line: desk --lazy HOURS, or --lazy alone (asks), and a bad number is refused.
+    code, text = drive(root, ["desk", "--lazy", "2"], [
+        {"wait": "Lazy-trusted mode is on for 2 hours."},
+        {"wait": "l ends it now.", "send": "l"},
+        {"wait": "Lazy-trusted mode is off"},
+        {"wait": "Type LAZY (or just l)", "send": "q"},
+        {"wait": "Desk closed."}], 60)
+    must(code == 0, "desk --lazy 2 exit %s" % code)
+    must("desk lazy-on hours=2 from=start" in open(audit).read() and "lazy-off why=ended" in open(audit).read(),
+         "desk --lazy was not audited")
+    code, text = drive(root, ["desk", "--lazy"], [
+        {"wait": "(1-24, Enter = not now)? ", "send": "\r"},
+        {"wait": "Not turned on."},
+        {"wait": "Type LAZY (or just l)", "send": "q"},
+        {"wait": "Desk closed."}], 60)
+    must(code == 0, "desk --lazy exit %s" % code)
+    code, text = drive(root, ["desk", "--lazy", "30"], [], 30)
+    must(code != 0 and "--lazy takes 1 to 24 hours" in text, "desk --lazy 30 was not refused: %s %s" % (code, text))
     del os.environ["FINGERONIT_LAZY_HOUR_SECONDS"]
 
 def draft_cmd(root, *args, wait=True, stdin=None):
@@ -2162,7 +2180,7 @@ def desk_orphan(root):
         os.chdir(root)
         os.execv(root + "/fingeronit", [root + "/fingeronit", "desk"])
     # The banner's last line: the desk is idle in its loop when the terminal goes.
-    buf, idx, _ = read_until(pid, fd, b"", 0, "for up to 24 hours.", time.time() + 30)
+    buf, idx, _ = read_until(pid, fd, b"", 0, "up to 24 hours.", time.time() + 30)
     os.close(fd)
     end = time.time() + 10
     while time.time() < end:

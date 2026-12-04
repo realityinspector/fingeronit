@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1 (2026-12-04)
+
+- **Lazy-trusted from the command line, or by typing LAZY.** `fingeronit desk --lazy 8` (or `./fingeronit.sh desk --lazy 8`) opens the desk in lazy-trusted mode for 8 hours; `--lazy` alone asks for the hours; outside 1 to 24 is refused. At a running desk, typing `LAZY` (or just `l`) turns it on, and the waiting line says so. The audit log records where it was turned on (`from=start` or `from=desk`).
+
 ## 0.9.0 (2026-12-04)
 
 - **Lazy-trusted mode.** Press `l` at the desk and choose 1 to 24 hours. Agent requests then go straight to Touch ID with no `y`, and what they get goes straight to the agent with no second `y`. The Touch ID prompt carries a summary of the action (lookups, draft recipients and subject, attachments thread, sent check), built from the request's checked fields and never from the agent's purpose text. Keep sealed is a no (exit 3); failures are not retried. It falls back to the usual two questions by itself when the time runs out, when you press `l` again, or when the desk closes. It is kept only in the desk's memory. The private filter is unchanged. A draft from a folder not yet allowed is allowed for that draft only. Audited as `lazy-on`, `lazy=1` and `lazy-off`.

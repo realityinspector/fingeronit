@@ -31,7 +31,7 @@ TOUCH="$BIN/finger-touch"
 LIVE="$ROOT/var/live"
 INSTANCES="$ROOT/var/instances"
 DEFAULT_NAME="temp"
-FINGERONIT_VERSION="0.9.0"
+FINGERONIT_VERSION="0.9.1"
 SELF_MTIME="$(stat -f %m "$BIN/fingeronit" 2>/dev/null || printf 0)"
 EXAMPLE_SENDER="news@example.com"
 EXPORT_AUTO=0
@@ -939,10 +939,11 @@ password), and nowhere else. Each instance is one provider.
                                    every thread from A or B, straight through
   fingeronit --autopilot-test          export every thread from the example sender
                                    in the past 14 days as md and pdf, then open it
-  fingeronit desk [name]               let agents ask: each request shows its purpose
+  fingeronit desk [--lazy [HOURS]] [name]
+                                   let agents ask: each request shows its purpose
                                    and lookups, you approve with Touch ID, the door
                                    shuts, you see the results, then decide to send.
-                                   Press l there for lazy-trusted mode (1-24 hours):
+                                   --lazy, or LAZY typed there: lazy-trusted (1-24 h):
                                    Touch ID alone approves, its prompt says what goes
                                    out, results go straight to the agent
   fingeronit find --sender WHO [--about WORDS] [--read]
@@ -3845,7 +3846,7 @@ desk_waiting() {
   if desk_lazy; then
     printf 'Lazy-trusted until %s: requests go straight to Touch ID. l ends it now.\n' "$(date -r "$DESK_LAZY_UNTIL" '+%a %H:%M')"
   else
-    printf 'l turns on lazy-trusted mode (Touch ID only, no y), for up to 24 hours.\n'
+    printf 'Type LAZY (or just l) for lazy-trusted mode: Touch ID only, no y, up to 24 hours.\n'
   fi
 }
 
@@ -3880,22 +3881,49 @@ desk_lazy_tick() {
   fi
 }
 
+# 1 to 24 whole hours, or nothing.
+desk_lazy_hours() {
+  [[ "$1" =~ ^[0-9]{1,2}$ ]] && [[ "$((10#$1))" -ge 1 && "$((10#$1))" -le 24 ]] && printf '%s' "$((10#$1))"
+}
+
+desk_lazy_explain() {
+  printf '\n\033[1mLazy-trusted mode\033[0m: each agent request goes straight to a Touch ID prompt that\n'
+  printf 'says what it is, and what it gets goes straight to the agent, without a y or your review here.\n'
+  printf 'Cancel on the prompt says no. Private mail is still withheld. It ends by itself.\n'
+}
+
+desk_lazy_on() {
+  local h="$1" how="$2"
+  DESK_LAZY_UNTIL=$(( $(date +%s) + h * DESK_LAZY_HOUR ))
+  audit "$DESK_NAME" desk lazy-on "hours=$h" "from=$how"
+  printf 'Lazy-trusted mode is on for %s hour%s.\n' "$h" "$([[ "$h" -eq 1 ]] || printf s)"
+}
+
+# l at the desk, or LAZY typed out (its first letter opens the question and the
+# rest arrives as the answer: "AZY", "azy 8" or just "8" all work).
 desk_lazy_key() {
-  local h=""
+  local h="" a typed
   if desk_lazy; then
     desk_lazy_off ended "you ended it"
     desk_waiting
     return 0
   fi
-  printf '\n\033[1mLazy-trusted mode\033[0m: each agent request goes straight to a Touch ID prompt that\n'
-  printf 'says what it is, and what it gets goes straight to the agent, without a y or your review here.\n'
-  printf 'Cancel on the prompt says no. Private mail is still withheld. It ends by itself.\n'
-  ask h "For how many hours (1-24, Enter = not now)? " || h=""
-  if [[ "$h" =~ ^[0-9]{1,2}$ ]] && [[ "$((10#$h))" -ge 1 && "$((10#$h))" -le 24 ]]; then
-    h=$((10#$h))
-    DESK_LAZY_UNTIL=$(( $(date +%s) + h * DESK_LAZY_HOUR ))
-    audit "$DESK_NAME" desk lazy-on "hours=$h"
-    printf 'Lazy-trusted mode is on for %s hour%s.\n' "$h" "$([[ "$h" -eq 1 ]] || printf s)"
+  desk_lazy_explain
+  ask a "For how many hours (1-24, Enter = not now)? " || a=""
+  a="$(printf '%s' "$a" | tr '[:upper:]' '[:lower:]')"
+  typed=0
+  if [[ "$a" == azy* ]]; then
+    typed=1
+    a="${a#azy}"
+  fi
+  a="${a#"${a%%[![:space:]]*}"}"
+  # LAZY alone (now "azy" stripped to nothing): ask for the hours once more.
+  if [[ -z "$a" && "$typed" == 1 ]]; then
+    ask a "LAZY: for how many hours (1-24, Enter = not now)? " || a=""
+  fi
+  h="$(desk_lazy_hours "$a" || true)"
+  if [[ -n "$h" ]]; then
+    desk_lazy_on "$h" desk
   else
     printf 'Not turned on.\n'
   fi
@@ -4924,8 +4952,33 @@ cmd_setup() {
   printf '\nNext: fingeronit (the menu), fingeronit.sh desk (for agents), or fingeronit nl "..."\n'
 }
 
+# fingeronit desk [--lazy [HOURS]] [NAME]: --lazy starts the desk in lazy-trusted
+# mode (asking for the hours if not given). Only a desk in your Terminal can.
+DESK_START_LAZY=""
+cmd_desk_args() {
+  local name="$DEFAULT_NAME"
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --lazy|lazy|LAZY)
+        DESK_START_LAZY=ask
+        if [[ -n "${2:-}" && "$2" =~ ^[0-9]+$ ]]; then
+          DESK_START_LAZY="$(desk_lazy_hours "$2")" || die "--lazy takes 1 to 24 hours"
+          shift
+        fi
+        ;;
+      --lazy=*)
+        DESK_START_LAZY="$(desk_lazy_hours "${1#--lazy=}")" || die "--lazy takes 1 to 24 hours"
+        ;;
+      -*) die "desk: unknown flag $1 (fingeronit desk [--lazy [HOURS]] [NAME])" ;;
+      *) name="$1" ;;
+    esac
+    shift
+  done
+  cmd_desk "$name"
+}
+
 cmd_desk() {
-  local name="$1" f key rc ticks=0 fast=0 last_fail=-1
+  local name="$1" f key rc ticks=0 fast=0 last_fail=-1 a
   require_tty
   need_name "$name"
   provider_load "$name"
@@ -4940,6 +4993,15 @@ cmd_desk() {
   printf 'shuts straight after, and you see the results before the agent does.\n'
   printf 'A Touch ID prompt that appears without you pressing y here is not from this desk: cancel it.\n'
   printf '(In lazy-trusted mode the desk raises them itself; each one names what goes to the agent.)\n'
+  if [[ "$DESK_START_LAZY" == ask ]]; then
+    desk_lazy_explain
+    ask a "For how many hours (1-24, Enter = not now)? " || a=""
+    DESK_START_LAZY="$(desk_lazy_hours "$a" || true)"
+    [[ -n "$DESK_START_LAZY" ]] || printf 'Not turned on.\n'
+  fi
+  if [[ -n "$DESK_START_LAZY" ]]; then
+    desk_lazy_on "$DESK_START_LAZY" start
+  fi
   desk_waiting
   while true; do
     desk_sweep_out
@@ -5105,7 +5167,7 @@ main() {
     find) cmd_find "$@" ;;
     nl) cmd_nl "$@" ;;
     setup) cmd_setup "$@" ;;
-    desk) cmd_desk "${1:-$DEFAULT_NAME}" ;;
+    desk) cmd_desk_args "$@" ;;
     session) cmd_session "${1:-$DEFAULT_NAME}" ;;
     seal-live) cmd_seal_live ;;
     doctor) cmd_doctor "${1:-$DEFAULT_NAME}" ;;
