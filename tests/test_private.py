@@ -90,18 +90,22 @@ class Harness:
         with open(os.path.join(self.work, "job.json"), "w") as f:
             json.dump(self.job, f)
 
-    def run(self, cands_by_lookup):
+    def run(self, cands_by_lookup, tagged=()):
         for i, cands in enumerate(cands_by_lookup):
             judged = []
             for tid in cands:
-                if sum(1 for x in judged if x.startswith("K\t")) > self.job["lookups"][i]["max"]:
+                lines = [y for x in judged for y in x.split("\n")]
+                if sum(1 for x in lines if x[:2] in ("K\t", "R\t")) > self.job["lookups"][i]["max"]:
                     break
                 cand = "%s\t%s\t%s\t%s" % (tid, "2026-01-01 00:00", "search-row@example.com", "SEARCH-ROW-SUBJECT")
+                if tid in tagged:
+                    cand += "\tfwd"
                 raw = os.path.join(self.work, "j_%s.json" % tid)
                 with open(raw, "w") as f:
                     f.write(doc(*self.threads[tid]))
                 md = os.path.join(self.work, "t%d_%s.md" % (i, tid))
                 judged.append(private.judge_line(self.job, i, raw, md, self.cfg, cand))
+            judged = [y for x in judged for y in x.split("\n")]
             rows = private.rows(self.job, i, judged)
             with open(os.path.join(self.work, "l%d.tsv" % i), "w") as f:
                 f.write("".join(r + "\n" for r in rows))
@@ -117,9 +121,9 @@ class Harness:
         shutil.rmtree(self.work, ignore_errors=True)
 
 
-def lookup(address=FRIEND, d="from", want="read", mx=3, days=30, about=()):
+def lookup(address=FRIEND, d="from", want="read", mx=3, days=30, about=(), match="address"):
     return {"dir": d, "address": address, "about": list(about), "days": days, "max": mx,
-            "want": want, "keep": "newest", "match": "address"}
+            "want": want, "keep": "newest", "match": match}
 
 
 class Normalize(unittest.TestCase):
@@ -520,3 +524,275 @@ class SentCheck(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------- forwards between the private pair
+
+FIRM = "counsel@lawfirm.example.net"
+FIRM_CC = ["intake@lawfirm.example.net", "paralegal@lawfirm.example.net", "office@lawfirm.example.net"]
+FIRM_DOMAIN = "lawfirm.example.net"
+
+
+def gmail_date(days):
+    d = (NOW - timedelta(days=days)).astimezone()
+    return d.strftime("%a, %b %d, %Y at %I:%M\u202f%p")
+
+
+def forward_body(note="Can AI answer these questions? FORWARDER-NOTE", frm="Dana Counsel <%s>" % FIRM,
+                 to="<%s>" % PARTNER, cc=", ".join(FIRM_CC), date=None, extra=""):
+    return "\n".join([
+        note, "",
+        "---------- Forwarded message ---------",
+        "From: %s" % frm,
+        "Date: %s" % (date or gmail_date(3)),
+        "Subject: A few questions about your inquiry",
+        "To: %s" % to,
+        "Cc: %s" % cc, "",
+        "FIRM-BODY Please answer the questions below before our call.",
+        "1. When did the work start?",
+        "Thanks,", "Dana", extra]).rstrip("\n")
+
+
+def wrapper(tid_body, days=2):
+    return msg(1, PARTNER, to=[ME], days=days, subject="Fwd: A few questions about your inquiry", body=tid_body)
+
+
+def firm_lookup(**kw):
+    kw.setdefault("address", FIRM_DOMAIN)
+    kw.setdefault("match", "domain")
+    return lookup(**kw)
+
+
+class Forwards(unittest.TestCase):
+    def setUp(self):
+        self.c = Cfg("private_participants = %s, %s\n" % (ME, PARTNER))
+        self.h = None
+
+    def tearDown(self):
+        self.c.close()
+        if self.h:
+            self.h.close()
+
+    def run_one(self, threads, cands, lk, chars=20000, clean=True, tagged=None, cfg=None):
+        if self.h:
+            self.h.close()
+        self.h = Harness((cfg or self.c).load(), threads, [lk], chars=chars, clean=clean)
+        return self.h.run([cands], tagged=cands if tagged is None else tagged)
+
+    def test_1_firm_message_released_alone(self):
+        ans = self.run_one({"950": [wrapper(forward_body())]}, ["950"], firm_lookup())
+        lk = ans["lookups"][0]
+        self.assertEqual(lk["withheld_private"], 1)
+        self.assertEqual(lk["released_forwards"], 1)
+        self.assertEqual(len(lk["threads"]), 1)
+        t = lk["threads"][0]
+        self.assertTrue(t["released_from_private_forward"])
+        self.assertEqual(t["id"], "fwd-950-1")
+        self.assertEqual(t["from"], FIRM)
+        self.assertEqual(t["subject"], "A few questions about your inquiry")
+        self.assertIn("FIRM-BODY", t["text"])
+        self.assertIn(FIRM_CC[0], t["text"])
+        blob = json.dumps(ans)
+        for leak in ("FORWARDER-NOTE", "Can AI answer", "Fwd:", ME, "Forwarded message", when(2)[:16]):
+            self.assertNotIn(leak, blob)
+
+    def test_1_exact_address_too(self):
+        ans = self.run_one({"950": [wrapper(forward_body())]}, ["950"], lookup(address=FIRM))
+        self.assertEqual([t["id"] for t in ans["lookups"][0]["threads"]], ["fwd-950-1"])
+
+    def test_apple_and_hey_format(self):
+        d = (NOW - timedelta(days=3)).astimezone().strftime("%B %d, %Y at %I:%M:%S %p PST")
+        body = forward_body().replace("---------- Forwarded message ---------", "Begin forwarded message:\n")
+        body = body.replace("Date: %s" % gmail_date(3), "Date: %s" % d)
+        ans = self.run_one({"951": [wrapper(body)]}, ["951"], firm_lookup())
+        self.assertEqual(ans["lookups"][0]["released_forwards"], 1)
+        self.assertNotIn("FORWARDER-NOTE", json.dumps(ans))
+
+    def test_outlook_format(self):
+        d = (NOW - timedelta(days=3)).astimezone().strftime("%A, %B %d, %Y %I:%M %p")
+        body = "\n".join(["FORWARDER-NOTE see below", "", "-----Original Message-----",
+                          "From: Dana Counsel <%s>" % FIRM, "Sent: %s" % d, "To: %s" % PARTNER,
+                          "Subject: A few questions about your inquiry", "", "FIRM-BODY questions."])
+        ans = self.run_one({"952": [wrapper(body)]}, ["952"], firm_lookup())
+        self.assertEqual(ans["lookups"][0]["released_forwards"], 1)
+        self.assertNotIn("FORWARDER-NOTE", json.dumps(ans))
+
+    def test_2_forward_of_a_private_message_is_not_released(self):
+        body = forward_body(frm="Sam Owner <%s>" % ME, to=PARTNER, cc="")
+        ans = self.run_one({"953": [wrapper(body)]}, ["953"], lookup(address=ME))
+        lk = ans["lookups"][0]
+        self.assertEqual((lk["threads"], lk["released_forwards"]), ([], 0))
+        self.assertNotIn("FIRM-BODY", json.dumps(ans))
+        # Found by the wrapper's own sender instead: withheld and counted, nothing released.
+        ans = self.run_one({"953": [wrapper(body)]}, ["953"], lookup(address=PARTNER), tagged=())
+        lk = ans["lookups"][0]
+        self.assertEqual((lk["threads"], lk["released_forwards"], lk["withheld_private"]), ([], 0, 1))
+
+    def test_3_garbled_headers_release_nothing(self):
+        for body in (forward_body(frm="Dana Counsel"),
+                     forward_body(to="the whole office"),
+                     forward_body(cc="intake@, paralegal"),
+                     forward_body(date="sometime last week"),
+                     forward_body().replace("From: Dana", "Frm: Dana")):
+            ans = self.run_one({"954": [wrapper(body)]}, ["954"], firm_lookup())
+            lk = ans["lookups"][0]
+            self.assertEqual((lk["threads"], lk["released_forwards"]), ([], 0), body)
+            self.assertNotIn("FIRM-BODY", json.dumps(ans))
+
+    def test_4_matching_uses_the_block_not_the_wrapper(self):
+        ans = self.run_one({"955": [wrapper(forward_body())]}, ["955"], firm_lookup())
+        self.assertEqual(ans["lookups"][0]["released_forwards"], 1)
+        # The wrapper's own sender: the wrapper is not returned, and the block is not from them.
+        ans = self.run_one({"955": [wrapper(forward_body())]}, ["955"], lookup(address=PARTNER), tagged=())
+        lk = ans["lookups"][0]
+        self.assertEqual((lk["threads"], lk["released_forwards"], lk["withheld_private"]), ([], 0, 1))
+        # Topic words are matched in the block, never in the forwarder's note.
+        ans = self.run_one({"955": [wrapper(forward_body())]}, ["955"], firm_lookup(about=["FORWARDER-NOTE"]))
+        self.assertEqual(ans["lookups"][0]["threads"], [])
+        ans = self.run_one({"955": [wrapper(forward_body())]}, ["955"], firm_lookup(about=["questions", "call"]))
+        self.assertEqual(len(ans["lookups"][0]["threads"]), 1)
+        # The block's own date sets the window.
+        old = forward_body(date=gmail_date(60))
+        ans = self.run_one({"955": [wrapper(old)]}, ["955"], firm_lookup(days=30))
+        self.assertEqual(ans["lookups"][0]["threads"], [])
+
+    def test_4_a_tagged_thread_never_sends_its_other_messages(self):
+        # Searched by the firm's domain, a thread whose own messages are not from it gives only releases.
+        threads = {"956": [msg(1, FRIEND, to=[ME], days=3, body="FRIEND-ONLY text"), wrapper(forward_body())]}
+        ans = self.run_one(threads, ["956"], firm_lookup())
+        blob = json.dumps(ans)
+        self.assertNotIn("FRIEND-ONLY", blob)
+        self.assertEqual([t["id"] for t in ans["lookups"][0]["threads"]], ["fwd-956-1"])
+
+    def test_5_budget_is_not_spent_on_the_wrapper(self):
+        long_body = "\n".join("Line %d of a long ordinary message about the plan." % k for k in range(400))
+        plain = msg(1, FIRM, to=[ME], body=long_body, days=4)
+        short = {"A": [plain], "W": [wrapper(forward_body(note="ok"))]}
+        huge = {"A": [plain], "W": [wrapper(forward_body(note="FORWARDER-NOTE " * 5000))]}
+        a = self.run_one(short, ["W", "A"], firm_lookup(), chars=4000, tagged=["W"])
+        b = self.run_one(huge, ["W", "A"], firm_lookup(), chars=4000, tagged=["W"])
+        ta = {t["id"]: t for t in a["lookups"][0]["threads"]}
+        tb = {t["id"]: t for t in b["lookups"][0]["threads"]}
+        self.assertEqual(sorted(tb), ["A", "fwd-W-1"])
+        for k in tb:
+            self.assertEqual(ta[k]["text"], tb[k]["text"])
+            self.assertEqual(ta[k]["text_length"], tb[k]["text_length"])
+
+    def test_6_switch_off_restores_the_old_behaviour(self):
+        for line in ("release_private_forwards = false", "release_private_forwards = no",
+                     "release_private_forwards = 0", "release_private_forwards = off"):
+            c = Cfg("private_participants = %s, %s\n%s\n" % (ME, PARTNER, line))
+            try:
+                ans = self.run_one({"957": [wrapper(forward_body())]}, ["957"], firm_lookup(), cfg=c)
+                lk = ans["lookups"][0]
+                self.assertEqual((lk["threads"], lk["released_forwards"]), ([], 0), line)
+                self.assertNotIn("FIRM-BODY", json.dumps(ans))
+            finally:
+                c.close()
+
+    def test_6_on_by_default_and_a_local_line_wins(self):
+        self.assertTrue(self.c.load().release)
+        c = Cfg("private_participants = %s\nrelease_private_forwards = false\n" % ME)
+        try:
+            self.assertFalse(c.load().release)
+            with open(os.path.join(c.dir, "lockenv.local.cfg"), "w") as f:
+                f.write("release_private_forwards = true\n")
+            self.assertTrue(c.load().release)
+        finally:
+            c.close()
+
+    def test_7_full_mode_sends_the_block_alone(self):
+        ans = self.run_one({"958": [wrapper(forward_body())]}, ["958"], firm_lookup(), clean=False)
+        t = ans["lookups"][0]["threads"][0]
+        self.assertIn("FIRM-BODY", t["text"])
+        for leak in ("FORWARDER-NOTE", "Forwarded message", ME):
+            self.assertNotIn(leak, json.dumps(ans))
+
+    def test_8_nested_private_forward_is_cut_out(self):
+        nested = "\n".join(["", "---------- Forwarded message ---------", "From: Sam Owner <%s>" % ME,
+                            "Date: %s" % gmail_date(4), "Subject: just us", "To: %s" % PARTNER, "",
+                            "NESTED-PRIVATE words."])
+        ans = self.run_one({"959": [wrapper(forward_body(extra=nested))]}, ["959"], firm_lookup())
+        lk = ans["lookups"][0]
+        self.assertEqual(lk["released_forwards"], 1)
+        self.assertNotIn("NESTED-PRIVATE", json.dumps(ans))
+        self.assertNotIn("just us", json.dumps(ans))
+
+    def test_8_private_quote_inside_the_block_is_removed(self):
+        quoted = "\n".join(["", "On Mon, Sam Owner <%s> wrote:" % ME, "> PRIVATE-QUOTE between us"])
+        body = forward_body(extra=quoted)
+        threads = {"960": [msg(9, ME, to=[PARTNER], days=6, body="PRIVATE-QUOTE between us"), wrapper(body)]}
+        ans = self.run_one(threads, ["960"], firm_lookup())
+        self.assertNotIn("PRIVATE-QUOTE", json.dumps(ans))
+        self.assertIn("FIRM-BODY", json.dumps(ans))
+        ans = self.run_one(threads, ["960"], firm_lookup(), clean=False)
+        self.assertEqual(ans["lookups"][0]["threads"], [])
+
+    def test_only_private_by_headers_releases(self):
+        # Unreadable outer headers: withheld, and nothing in it is released.
+        w = wrapper(forward_body())
+        w["recipients"] = {"to": [{"email_address": "not an address"}]}
+        ans = self.run_one({"961": [w]}, ["961"], firm_lookup())
+        self.assertEqual(ans["lookups"][0]["threads"], [])
+
+    def test_more_counts_released_items(self):
+        threads = {"962": [wrapper(forward_body())], "963": [msg(1, FIRM, to=[ME], days=1)]}
+        ans = self.run_one(threads, ["963", "962"], firm_lookup(mx=1), tagged=["962"])
+        lk = ans["lookups"][0]
+        self.assertEqual([t["id"] for t in lk["threads"]], ["963"])
+        self.assertTrue(lk["more_matched"])
+        self.assertEqual(lk["released_forwards"], 0)
+
+    def test_note_tells_the_human(self):
+        self.run_one({"964": [wrapper(forward_body())]}, ["964"], firm_lookup())
+        note = self.h.note()
+        self.assertIn("1 forwarded third-party message would be released", note)
+        self.assertIn(PARTNER, note)
+        self.assertIn("Fwd: A few questions about your inquiry", note)
+
+    def test_drop_released_on_the_desk(self):
+        ans = self.run_one({"965": [wrapper(forward_body())]}, ["965"], firm_lookup())
+        self.assertEqual(job.released_count(ans), 1)
+        out = job.drop_released(ans)
+        self.assertEqual(out["lookups"][0]["threads"], [])
+        self.assertEqual(out["lookups"][0]["released_forwards"], 0)
+        self.assertNotIn("FIRM-BODY", json.dumps(out))
+        self.assertIn("released from a private forward", job.review(ans))
+
+    def test_released_ids_cannot_be_used_for_attachments_or_replies(self):
+        with self.assertRaises(job.Refused):
+            attach.stage({"purpose": "Read the attached questions file", "thread": "fwd-965-1"},
+                         os.path.join(self.c.dir, "no-such-shown"))
+
+    def test_no_agent_field_sets_the_switch(self):
+        lim = dict(job.DEFAULTS)
+        base = {"purpose": "Find the dinner details for the calendar",
+                "lookups": [{"from": FRIEND, "about": ["dinner"], "days": 30}]}
+        for field in ("release_private_forwards", "released_forwards", "release"):
+            with self.assertRaises(job.Refused):
+                job.check(dict(base, **{field: False}), lim)
+            with self.assertRaises(job.Refused):
+                job.check(dict(base, lookups=[dict(base["lookups"][0], **{field: True})]), lim)
+
+    def test_tag_survives_an_empty_sender(self):
+        # bash's read with a tab IFS folds an empty sender: the tag moves to the fourth field.
+        threads = {"966": [msg(1, FRIEND, to=[ME], days=2, body="NOT-FROM-THE-FIRM text")]}
+        self.h = Harness(self.c.load(), threads, [firm_lookup()])
+        raw = os.path.join(self.h.work, "j_966.json")
+        with open(raw, "w") as f:
+            f.write(doc(*threads["966"]))
+        line = private.judge_line(self.h.job, 0, raw, os.path.join(self.h.work, "t0_966.md"),
+                                  self.c.load(), "966\t2026-01-01 00:00\tBeta note\tfwd")
+        self.assertTrue(line.startswith("D\t0\t"), line)
+
+    def test_pick_tags_a_forward_candidate(self):
+        lk = firm_lookup()
+        j = {"purpose": "x", "lookups": [lk]}
+        rows = [{"topic_id": 970, "subject": "Fwd: questions",
+                 "messages": [{"creator": {"email_address": PARTNER}, "created_at": when(2)}]},
+                {"topic_id": 971, "subject": "questions",
+                 "messages": [{"creator": {"email_address": FIRM}, "created_at": when(3)}]}]
+        got, _ = job.pick(j, 0, json.dumps(rows), NOW, candidates=True)
+        self.assertEqual([(r[1], r[4:]) for r in got], [("971", ()), ("970", ("fwd",))])
+        plain, _ = job.pick(j, 0, json.dumps(rows), NOW)
+        self.assertEqual([r[1] for r in plain], ["971"])

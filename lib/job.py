@@ -616,7 +616,7 @@ def pick(job, i, text, now=None, candidates=False):
 
     for blob in blobs_of(text):
         walk(blob)
-    keep, seen = [], set()
+    keep, seen, fwd = [], set(), []
     for row in rows:
         tid = str(row.get("topic_id") or "")
         if not THREAD_ID.match(tid) or tid in seen:
@@ -629,11 +629,13 @@ def pick(job, i, text, now=None, candidates=False):
                 senders.append(str(c.get("email_address") or "").strip().lower())
                 names.append(str(c.get("name") or "").strip().lower())
         match = lk.get("match", "address")
-        # The provider said it matched; fingeronit checks it did.
-        if match == "address" and lk["dir"] == "from" and lk["address"] not in senders:
-            continue
-        if match == "domain" and not any(a.endswith("@" + lk["address"]) or a.endswith("." + lk["address"])
-                                         for a in senders):
+        # The provider said it matched; fingeronit checks it did. For the desk, a
+        # thread whose senders do not match may still forward a message that does:
+        # it is tagged, and lib/private.py sends only such a forward from it.
+        miss = (match == "address" and lk["dir"] == "from" and lk["address"] not in senders) or \
+            (match == "domain" and not any(a.endswith("@" + lk["address"]) or a.endswith("." + lk["address"])
+                                           for a in senders))
+        if miss and not (candidates and match in ("address", "domain")):
             continue
         if match == "name" and not any(lk["address"] in x for x in senders + names):
             continue
@@ -649,10 +651,14 @@ def pick(job, i, text, now=None, candidates=False):
         seen.add(tid)
         # Mail headers are written by strangers: no control characters reach a terminal.
         sender = clean(next((s for s in reversed(senders) if s), ""), 254)
+        if miss:
+            fwd.append((when, tid, sender, clean(row.get("subject") or "(no subject)"), "fwd"))
+            continue
         keep.append((when, tid, sender, clean(row.get("subject") or "(no subject)")))
     keep.sort(key=lambda r: r[0], reverse=True)
+    fwd.sort(key=lambda r: r[0], reverse=True)
     if candidates:
-        return keep[:lk["max"] * 3 + 1], False
+        return keep[:lk["max"] * 3 + 1] + fwd[:lk["max"] + 1], False
     more = len(keep) > lk["max"]
     return keep[:lk["max"]], more
 
@@ -661,7 +667,8 @@ def answer(job, work, lim):
     out = {"ok": True, "purpose": job["purpose"], "lookups": []}
     reads, first, read_first = [], {}, {}
     for i, lk in enumerate(job["lookups"]):
-        entry = {"asked": one_line(lk), "threads": [], "more_matched": False, "withheld_private": 0}
+        entry = {"asked": one_line(lk), "threads": [], "more_matched": False, "withheld_private": 0,
+                 "released_forwards": 0}
         try:
             with open("%s/l%d.tsv" % (work, i)) as f:
                 lines = f.read().splitlines()
@@ -679,10 +686,22 @@ def answer(job, work, lim):
                 n = line.split("\t", 1)[1]
                 entry["withheld_private"] = int(n) if n.isdigit() else 0
                 continue
+            if line.startswith("RELEASED\t"):
+                n = line.split("\t", 1)[1]
+                entry["released_forwards"] = int(n) if n.isdigit() else 0
+                continue
             parts = line.split("\t")
-            if len(parts) != 4:
+            if len(parts) == 5 and parts[4] == "released":
+                parts = parts[:4]
+                released = True
+            elif len(parts) == 4:
+                released = False
+            else:
                 continue
             t = {"id": parts[0], "date": parts[1], "from": parts[2], "subject": parts[3]}
+            if released:
+                # A third-party message your human's private participant forwarded: sent alone.
+                t["released_from_private_forward"] = True
             tid = parts[0]
             # A thread an earlier lookup already sent is pointed at, not sent twice.
             if lk["want"] == "read":
@@ -719,6 +738,20 @@ def answer(job, work, lim):
     return out
 
 
+def released_count(ans):
+    return sum(1 for lk in ans.get("lookups", []) for t in lk.get("threads", [])
+               if t.get("released_from_private_forward"))
+
+
+def drop_released(ans):
+    """The answer without its released forwards: your human chose not to send them."""
+    out = json.loads(json.dumps(ans))
+    for lk in out.get("lookups", []):
+        lk["threads"] = [t for t in lk.get("threads", []) if not t.get("released_from_private_forward")]
+        lk["released_forwards"] = 0
+    return out
+
+
 def review(ans):
     lines = []
     for n, lk in enumerate(ans.get("lookups", []), 1):
@@ -733,12 +766,18 @@ def review(ans):
                 size = "  (same thread as lookup %d, sent once)" % t["same_as_lookup"]
             elif t.get("text") is not None and "text" in t:
                 size = "  (%d of %d characters of text)" % (len(t["text"]), t.get("text_length", 0))
+            if t.get("released_from_private_forward"):
+                size += "  (released from a private forward)"
             lines.append("     %s  %s  %s%s" % (t["date"], t["from"] or "?", t["subject"], size))
         if lk.get("more_matched"):
             lines.append("     (more matched; only these are sent)")
         if lk.get("withheld_private"):
             n = lk["withheld_private"]
             lines.append("     (%d private message%s withheld; the agent gets only the count)" % (n, "" if n == 1 else "s"))
+        if lk.get("released_forwards"):
+            n = lk["released_forwards"]
+            lines.append("     (%d forwarded third-party message%s released from private mail, without the forwarder's note)"
+                         % (n, "" if n == 1 else "s"))
     return "\n".join(lines)
 
 
@@ -796,9 +835,11 @@ def main(argv):
             with open(rest[0]) as f:
                 job = json.load(f)
             rows, more = pick(job, int(rest[1]), sys.stdin.read(), candidates="candidates" in rest[2:])
-            for when, tid, sender, subject in rows:
-                sys.stdout.write("%s\t%s\t%s\t%s\n" % (
-                    tid, when.astimezone().strftime("%Y-%m-%d %H:%M"), sender, subject))
+            for r in rows:
+                when, tid, sender, subject = r[:4]
+                sys.stdout.write("%s\t%s\t%s\t%s%s\n" % (
+                    tid, when.astimezone().strftime("%Y-%m-%d %H:%M"), sender, subject,
+                    "".join("\t" + x for x in r[4:])))
             if more:
                 sys.stdout.write("MORE\n")
         elif cmd == "answer":
@@ -808,6 +849,11 @@ def main(argv):
             sys.stdout.write("\n")
         elif cmd == "review":
             print(review(json.load(sys.stdin)))
+        elif cmd == "released":
+            print(released_count(json.load(sys.stdin)))
+        elif cmd == "drop-released":
+            json.dump(drop_released(json.load(sys.stdin)), sys.stdout, indent=1)
+            sys.stdout.write("\n")
         else:
             sys.stderr.write("job.py: unknown command %s\n" % cmd)
             return 2

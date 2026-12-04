@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.2 (2026-12-04)
+
+- **Forwards between your private participants.** A third-party message forwarded inside a private message (Gmail, Apple/HEY and Outlook forward formats) is released on its own when its own From, To, Cc and Date read cleanly and name someone outside the set. It goes to the agent as its own item (`fwd-THREAD-N`, `"released_from_private_forward": true`) with its own headers, date, subject and text, never the forwarder's note or the wrapper's headers. It is matched, dated and given its `--chars` share by its own headers and text. `withheld_private` still counts the wrapper; each lookup adds `released_forwards`. Unreadable headers, blocks only among the set, and private quotes inside a block stay withheld; a nested private forward is cut out. The desk names each released message and offers `f` to send the rest without them. `release_private_forwards = false` in `lockenv.cfg` or `lockenv.local.cfg` restores 0.8.0 behaviour; no agent flag or field sets it. `doctor` says which way it is set.
+- A domain or address lookup now also screens threads whose own senders do not match (a forward), and sends only what is released from them.
+- Not covered: message/rfc822 attachments, quoted (`>`) forwards, and a released message's attachments.
+
 ## 0.9.1 (2026-12-04)
 
 - **Lazy-trusted from the command line, or by typing LAZY.** `fingeronit desk --lazy 8` (or `./fingeronit.sh desk --lazy 8`) opens the desk in lazy-trusted mode for 8 hours; `--lazy` alone asks for the hours; outside 1 to 24 is refused. At a running desk, typing `LAZY` (or just `l`) turns it on, and the waiting line says so. The audit log records where it was turned on (`from=start` or `from=desk`).

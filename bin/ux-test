@@ -209,6 +209,10 @@ elif sys.argv[1] == "bryan@example.com":
     bry = {"id": 60, "name": "Bryan", "email_address": "bryan@example.com"}
     data = [row(7002, "SECRET-SUBJECT", 1, creator=bry), row(7001, "Dinner plans", 2, creator=bry),
             row(7003, "Bike ride", 3, creator=bry)]
+elif sys.argv[3] == "lawfirm":
+    # 7004: the partner forwards a law firm's message to me; nothing in it is from the firm's domain.
+    par = {"id": 61, "name": "Pat Partner", "email_address": "partner.person@example.org"}
+    data = [row(7004, "Fwd: Questions about your inquiry", 1, creator=par)]
 elif sys.argv[1] == "first@example.com":
     data = [row(501, "First recent", 2), row(777, "Shared thread", 5), row(502, "First ancient", 400)]
 elif sys.argv[1] == "second@example.org":
@@ -262,7 +266,7 @@ fi
 if [[ "${1:-}" == "thread" && "${2:-}" == "read" ]]; then
   case " $* " in
     *" --json "*)
-      if [[ "${3:-}" == 700[123] ]]; then
+      if [[ "${3:-}" == 700[1234] ]]; then
         python3 - "${3:-}" << 'PY4'
 import json, sys
 from datetime import datetime, timedelta, timezone
@@ -283,6 +287,14 @@ if t == "7001":
               "Friday works.\n\nOn Tue, Pat Partner <partner.person@example.org> wrote:\n> PRIVATE-TEXT just between us two.\n> PRIVATE-MORE of it.")]
 elif t == "7002":
     data = [m("p1", par, [me], [], 1, "SECRET-SUBJECT", "PRIVATE-ONLY body.", ["secret.jpg"])]
+elif t == "7004":
+    sent = (datetime.now(timezone.utc) - timedelta(days=2)).astimezone().strftime("%a, %b %d, %Y at %I:%M %p")
+    body = "\n".join(["FORWARDER-NOTE can an agent answer these?", "",
+                      "---------- Forwarded message ---------",
+                      "From: Dana Counsel <counsel@lawfirm.test>", "Date: " + sent,
+                      "Subject: Questions about your inquiry", "To: <partner.person@example.org>",
+                      "Cc: intake@lawfirm.test", "", "FIRM-BODY When did the work start?", "Dana"])
+    data = [m("f1", par, [me], [], 1, "Fwd: Questions about your inquiry", body, ["questions.pdf"])]
 else:
     data = [m("b1", bry, [me], [], 3, "Bike ride", "Ride on Sunday at nine.")]
 print(json.dumps({"ok": True, "data": data}))
@@ -1865,6 +1877,36 @@ def private_desk(root):
         must([f["name"] for f in ans["files"]] == ["menu.txt"], "wrong files: %s" % ans["files"])
         for f in glob.glob(os.path.join(os.environ["HOME"], "fingeronit-attachments", "*", "*")):
             must("PRIVATE" not in open(f).read(), "a private attachment reached the agent folder")
+        state["p"] = ask_cmd(root, *fwd_ask, wait=False)
+    # A law firm's message the partner forwarded: released alone, never the note or the wrapper.
+    fwd_ask = ["--purpose", "Find the questions the law firm sent", "--from", "lawfirm.test", "--days", "30", "--read"]
+    def fwd_review(root, slice_):
+        must("1 forwarded third-party message would be released" in slice_ and "Fwd: Questions about your inquiry" in slice_,
+             "the human was not told what would be released: " + slice_)
+        must("released from a private forward" in slice_, "the review does not mark the released item: " + slice_)
+    def fwd_sent(root, slice_):
+        p = state["p"]
+        out, err = p.communicate(timeout=20)
+        must(p.returncode == 0, "forward ask exit %s: %s %s" % (p.returncode, out, err))
+        text = out.decode()
+        lk = json.loads(text)["lookups"][0]
+        must([t["id"] for t in lk["threads"]] == ["fwd-7004-1"], "wrong items: %s" % lk["threads"])
+        t = lk["threads"][0]
+        must(t["released_from_private_forward"] is True and t["from"] == "counsel@lawfirm.test", "item: %s" % t)
+        must("FIRM-BODY" in t["text"], "the forwarded text is missing: %s" % t["text"])
+        must(lk["withheld_private"] == 1 and lk["released_forwards"] == 1, "counts: %s" % lk)
+        for leak in ("FORWARDER-NOTE", "me@example.com", "Fwd:", "questions.pdf", "Forwarded message"):
+            must(leak not in text, "%s reached the agent: %s" % (leak, text))
+        state["p"] = ask_cmd(root, *fwd_ask, wait=False)
+    def fwd_kept(root, slice_):
+        p = state["p"]
+        out, _ = p.communicate(timeout=20)
+        must(p.returncode == 0, "forward ask exit %s: %s" % (p.returncode, out))
+        lk = json.loads(out.decode())["lookups"][0]
+        must(lk["threads"] == [] and lk["released_forwards"] == 0 and b"FIRM-BODY" not in out,
+             "the human kept the forward but it went: %s" % out)
+        code, out, _ = attach_cmd(root, "--purpose", "Read the questions file the firm sent", "--thread", "fwd-7004-1")
+        must(code == 2, "a released item's attachments were not refused: %s %s" % (code, out))
     steps = [
         {"wait": "Waiting for agent requests", "check": waiting},
         {"wait": "Approve with Touch ID? [y/N] ", "send": "y\r"},
@@ -1879,10 +1921,18 @@ def private_desk(root):
         {"wait": "Approve with Touch ID? [y/N] ", "send": "y\r"},
         {"wait": "Send these to the agent? [y/N] ", "check": attach_review, "send": "y\r"},
         {"wait": "Sent. The files are in"},
-        {"wait": "Waiting for agent requests", "check": attach_sent, "send": "q"},
+        {"wait": "Waiting for agent requests", "check": attach_sent},
+        {"wait": "Approve with Touch ID? [y/N] ", "send": "y\r"},
+        {"wait": "N = no] ", "check": fwd_review, "send": "y\r"},
+        {"wait": "Sent."},
+        {"wait": "Waiting for agent requests", "check": fwd_sent},
+        {"wait": "Approve with Touch ID? [y/N] ", "send": "y\r"},
+        {"wait": "N = no] ", "send": "f\r"},
+        {"wait": "The released forwards stay with you."},
+        {"wait": "Waiting for agent requests", "check": fwd_kept, "send": "q"},
         {"wait": "Desk closed."},
     ]
-    code, text = drive(root, ["desk"], steps, 90)
+    code, text = drive(root, ["desk"], steps, 120)
     must(code == 0, "desk exit %s" % code)
     # With no private set at all, doctor fails and the desk refuses agents (fail closed).
     os.remove(os.path.join(root, "lockenv.local.cfg"))

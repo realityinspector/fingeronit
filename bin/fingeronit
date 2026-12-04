@@ -31,7 +31,7 @@ TOUCH="$BIN/finger-touch"
 LIVE="$ROOT/var/live"
 INSTANCES="$ROOT/var/instances"
 DEFAULT_NAME="temp"
-FINGERONIT_VERSION="0.9.1"
+FINGERONIT_VERSION="0.9.2"
 SELF_MTIME="$(stat -f %m "$BIN/fingeronit" 2>/dev/null || printf 0)"
 EXAMPLE_SENDER="news@example.com"
 EXPORT_AUTO=0
@@ -3373,6 +3373,11 @@ thread of only such messages is left out whole. A quote of one is removed
 ("[quoted message removed]"), or with --full the quoting message is left out.
 Each lookup says how many messages were left out ("withheld_private"), nothing
 more. No flag or field changes this.
+A third-party message forwarded between your private participants is released on its own; the forwarder's note never is.
+It comes as its own item, id fwd-THREAD-N, with "released_from_private_forward":
+true and the forwarded message's own From, To, Cc, date and subject. It is
+matched by those headers, words and date, not the wrapper's. Each lookup counts
+them ("released_forwards"). Its attachments, and replies to it, are not available.
 
 --check only checks the request and prints what your human would read.
 --wait is how long to wait for them (default 600 seconds).
@@ -3973,7 +3978,7 @@ desk_try() {
 # a thread left empty is dropped whole. Stops once one more thread than --max
 # is kept, so "more_matched" never counts a private thread.
 desk_screen() {
-  local work="$1" i="$2" max kept=0 tid at rest line
+  local work="$1" i="$2" max kept=0 tid at rest line one
   max="$(job_py max "$i" < "$work/job.json")" || max=0
   : > "$work/j$i.txt"
   while IFS=$'\t' read -r -u 4 tid at rest; do
@@ -3992,7 +3997,12 @@ desk_screen() {
     # A thread that could not be screened is not sent.
     [[ "$line" == K$'\t'* || "$line" == D$'\t'* ]] || line="U"
     printf '%s\n' "$line" >> "$work/j$i.txt"
-    [[ "$line" == K$'\t'* ]] && kept=$((kept + 1))
+    # Its kept row and any forwards released from it (R lines) each count.
+    while IFS= read -r one; do
+      if [[ "$one" == K$'\t'* || "$one" == R$'\t'* ]]; then
+        kept=$((kept + 1))
+      fi
+    done <<< "$line"
   done 4< "$work/c$i.tsv"
   private_py rows "$work/job.json" "$i" < "$work/j$i.txt" > "$work/l$i.tsv" 2> /dev/null \
     || printf 'ERROR\n' > "$work/l$i.tsv"
@@ -4094,7 +4104,7 @@ desk_lazy_failed() {
 }
 
 desk_take() {
-  local file="$DESK_DIR/in/$1" id="${1%.json}" raw waiter req job st yn kind arrived
+  local file="$DESK_DIR/in/$1" id="${1%.json}" raw waiter req job st yn kind arrived released
   arrived="$(stat -f %m "$file" 2> /dev/null || date +%s)"
   raw="$(head -c 70000 "$file" 2> /dev/null || true)"
   # Leaving the queue is not being answered: the nudger keeps its note of the
@@ -4193,8 +4203,21 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
   DESK_PRIVATE=""
   printf '\n'
   yn=""
+  released="$(printf '%s' "$DESK_ANSWER" | job_py released 2> /dev/null)" || released=0
   if [[ -n "$DESK_LAZY_NOW" ]]; then
     yn=y
+  elif [[ "$released" =~ ^[1-9][0-9]*$ ]]; then
+    ask yn "Send this to the agent? [y = yes, f = yes but without the released forwards, N = no] " || yn=""
+    if [[ "$yn" == f || "$yn" == F ]]; then
+      DESK_ANSWER="$(printf '%s' "$DESK_ANSWER" | job_py drop-released)" || DESK_ANSWER=""
+      if [[ -n "$DESK_ANSWER" ]]; then
+        audit "$DESK_NAME" desk forwards-kept "count=$released"
+        printf 'The released forwards stay with you.\n'
+        yn=y
+      else
+        yn=""
+      fi
+    fi
   else
     ask yn "Send this to the agent? [y/N] " || yn=""
   fi

@@ -11,6 +11,13 @@ this; no agent flag or field can weaken it. With no private set at all, nothing
 is sent: every message counts as private (fail closed) and the desk refuses
 agent requests until your human names one. No address is built into the code.
 
+A third-party message forwarded inside a private message is released on its
+own (release_private_forwards, true unless your human sets it false): only a
+forwarded block whose own From, To, Cc and Date read cleanly and name someone
+outside the set, with its own headers and text, never the forwarder's note or
+the wrapper's headers. It is matched against the lookup by its own headers,
+words and date, and goes out as its own item, "fwd-THREAD-N".
+
 Usage (python3 -I private.py CMD ...):
   judge CFG JOBFILE I THREADJSON MDFILE   candidate row on stdin -> one judged line
   rows JOBFILE I                          judged lines on stdin -> lookup rows for job.py answer
@@ -71,6 +78,7 @@ class Private:
         self.sets = []        # (name, frozenset of digests, [addresses])
         self.missing = False  # no set configured: everything is withheld
         self.warnings = []
+        self.release = True   # release_private_forwards
 
     def owner(self, addrs):
         """The set holding every one of addrs, or None."""
@@ -109,6 +117,15 @@ def load(cfg_path):
             continue
         if key == "private_participants":
             main = val.strip()
+        elif key == "release_private_forwards":
+            v = val.split(" #", 1)[0].strip().lower()
+            if v in ("true", "yes", "1", "on"):
+                p.release = True
+            elif v in ("false", "no", "0", "off"):
+                p.release = False
+            else:
+                p.release = False
+                p.warnings.append("release_private_forwards = %r is not true or false; forwards stay withheld" % v)
         elif key.startswith("private_set."):
             name = key[len("private_set."):].strip()
             if re.match(r"^[A-Za-z0-9_-]{1,32}$", name):
@@ -137,6 +154,10 @@ def doctor_lines(p):
     for name, _, addrs in p.sets:
         label = "private participants" if name == "private_participants" else "private set %s" % name
         out.append("ok\t%s: %s. Mail only among them is never sent to agents." % (label, ", ".join(addrs)))
+    if p.sets:
+        out.append("ok\tforwards: %s" % (
+            "a third-party message forwarded among them is released on its own (release_private_forwards)"
+            if p.release else "forwards among them stay withheld (release_private_forwards = false)"))
     for w in p.warnings:
         out.append("warn\t" + w)
     return out
@@ -383,6 +404,148 @@ def screen(entries, p, clean=True):
     return kept, held
 
 
+# ---------------------------------------------------------------- forwards
+
+FWD_MARKS = [re.compile(r"^\s*-{2,}\s*Forwarded message\s*-{2,}\s*$", re.I),
+             re.compile(r"^\s*Begin forwarded message\s*:\s*$", re.I),
+             re.compile(r"^\s*-{2,}\s*Original Message\s*-{2,}\s*$", re.I)]
+DATE_FORMATS = ("%b %d, %Y %I:%M %p", "%b %d, %Y %I:%M:%S %p", "%B %d, %Y %I:%M %p",
+                "%B %d, %Y %I:%M:%S %p", "%d %b %Y %H:%M", "%d %B %Y %H:%M", "%m/%d/%Y %I:%M %p",
+                "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S")
+
+
+def forward_starts(lines):
+    """[(first line, fields)] of each unquoted forwarded block: a Gmail, Apple/HEY
+    or Outlook marker, or a bare Outlook From/Sent/To header."""
+    out, i = [], 0
+    while i < len(lines):
+        line = lines[i]
+        if any(m.match(line) for m in FWD_MARKS):
+            f = fields_after(lines, i + 1)
+            out.append((i, f))
+            i = f["_end"] + 1 if f else i + 1
+            continue
+        if T.OUTLOOK.match(line):
+            nxt = [x for x in lines[i + 1:i + 5] if x.strip()]
+            if sum(1 for x in nxt if T.OUTLOOK_NEXT.match(x)) >= 2:
+                f = fields_after(lines, i)
+                if f and ("sent" in f or "date" in f):
+                    out.append((i, f))
+                    i = f["_end"] + 1
+                    continue
+        i += 1
+    return out
+
+
+def parse_when(s):
+    s = " ".join(s.replace("\u202f", " ").replace("\xa0", " ").split())
+    if not s:
+        return None
+    try:
+        d = parsedate_to_datetime(s)
+        if d is not None:
+            return d if d.tzinfo else d.astimezone()
+    except (TypeError, ValueError, IndexError):
+        pass
+    t = re.sub(r"^[A-Za-z]+,\s*", "", s)
+    t = re.sub(r"\s+at\s+", " ", t)
+    t = re.sub(r"\s+(\(?(?!AM\b|PM\b)[A-Z]{2,5}\)?|[+-]\d{4}|GMT[+-]?\d*)$", "", t)
+    for fmt in DATE_FORMATS:
+        try:
+            return datetime.strptime(t, fmt).astimezone()
+        except ValueError:
+            continue
+    return None
+
+
+def block_headers(f):
+    """(from, to, cc, date, subject, sender name) when a forwarded block's own
+    headers read cleanly, else None: nothing is released on a guess."""
+    if not f or "from" not in f or "to" not in f:
+        return None
+    frm = EMAILS.findall(f["from"])
+    if len(frm) != 1 or norm_addr(frm[0]) is None:
+        return None
+    lists = []
+    for key in ("to", "cc"):
+        raw = f.get(key, "")
+        found = EMAILS.findall(raw)
+        # Every comma-separated part must be an address: "intake@, paralegal" is not.
+        parts = [x for x in re.split(r"[,;]", raw) if x.strip()]
+        if len(parts) != len(found) or any(norm_addr(x) is None for x in found):
+            return None
+        lists.append([norm_addr(x) for x in found])
+    if not lists[0]:
+        return None
+    when_ = parse_when(f.get("date") or f.get("sent") or "")
+    if when_ is None:
+        return None
+    name = T.safe(f["from"].split("<", 1)[0].replace("*", "").strip().strip("\"'"), 120)
+    if "@" in name:
+        name = ""
+    subject = J.clean(f.get("subject", "").replace("*", "").strip()) or NO_SUBJECT
+    return norm_addr(frm[0]), lists[0], lists[1], when_, subject, name
+
+
+def released(e, p, ctx, clean, tid, start):
+    """Synthetic entries for the third-party blocks forwarded inside e, a message
+    private by its own readable headers. Numbered from start."""
+    if p.missing or not p.release:
+        return []
+    addrs = participants(e)
+    if addrs is None or p.owner(addrs) is None:
+        return []
+    lines = T.strip_markup(body_of(e)).split("\n")
+    starts = forward_starts(lines)
+    out = []
+    for k, (m, f) in enumerate(starts):
+        end = starts[k + 1][0] if k + 1 < len(starts) else len(lines)
+        h = block_headers(f)
+        if h is None:
+            continue
+        frm, to, cc, when_, subject, name = h
+        if p.owner([frm] + to + cc) is not None:
+            continue
+        text = "\n".join(lines[f["_end"] + 1:end]).strip("\n")
+        scrubbed, found = scrub(text, ctx)
+        if found:
+            if not clean:
+                continue
+            text = scrubbed
+        rid = "fwd-%s-%d" % (tid, start + len(out) + 1)
+        if not re.match(r"^[A-Za-z0-9_-]{1,64}$", rid):
+            continue
+        out.append({"id": rid, "kind": "message", "created_at": when_.isoformat(),
+                    "creator": {"name": name, "email_address": frm},
+                    "recipients": {"to": [{"email_address": a} for a in to],
+                                   "cc": [{"email_address": a} for a in cc], "bcc": []},
+                    "subject": subject, "body": text, "_stripped": True, "_released": True})
+    return out
+
+
+def block_matches(r, lk, now=None):
+    now = now or datetime.now(timezone.utc)
+    when_ = stamp(r["created_at"])
+    if when_ is None or when_ < now - timedelta(days=lk["days"]) or when_ > now + timedelta(days=1):
+        return False
+    frm = r["creator"]["email_address"]
+    rcpt = [c["email_address"] for k in ("to", "cc") for c in r["recipients"][k]]
+    match, want = lk.get("match", "address"), str(lk.get("address", "")).lower()
+    if match == "domain":
+        if not (frm.endswith("@" + want) or frm.endswith("." + want)):
+            return False
+    elif match == "address" and lk.get("dir") == "from":
+        if frm != norm_addr(want):
+            return False
+    elif match == "address" and lk.get("dir") == "to":
+        if norm_addr(want) not in rcpt:
+            return False
+    else:
+        return False
+    hay = (r["subject"] + "\n" + r["body"]).lower()
+    return all(w.lower() in hay for w in lk.get("about") or [])
+
+
 # ---------------------------------------------------------------- the desk's lookups
 
 def stamp(v):
@@ -453,31 +616,66 @@ def judge_line(job, i, raw_path, md_path, p, cand):
         return "D\t0\t%s" % json.dumps([{"from": "?", "subject": "(this thread could not be checked)", "date": ""}])
     clean = job.get("clean", True)
     lk = job["lookups"][i]
+    # Found only by what a forward inside it says: its own messages did not match.
+    # The tag is the last field: bash's read folds an empty sender away, so its
+    # position moves. A subject that is only "fwd" errs toward sending less.
+    tagged = cand.rstrip("\n").endswith("\tfwd")
     kept, held = screen(entries, p, clean)
-    info = json.dumps([detail(e) for e in held])
+    ctx = Context(entries, held, kept, p) if held else None
+    rel, n_from = [], {}
+    for e in held:
+        got = [r for r in released(e, p, ctx, clean, tid, len(rel)) if block_matches(r, lk)]
+        n_from[id(e)] = len(got)
+        rel += got
+    rlines = []
+    for r in rel:
+        if lk.get("want") == "read":
+            path = os.path.join(os.path.dirname(md_path) or ".", "t%d_%s.md" % (i, r["id"]))
+            with open(path, "w") as f:
+                f.write(T.render_entries([r], clean) + "\n")
+            os.chmod(path, 0o600)
+        rlines.append("R\t%s\t%s\t%s\t%s" % (
+            r["id"], stamp(r["created_at"]).astimezone().strftime("%Y-%m-%d %H:%M"),
+            J.clean(r["creator"]["email_address"], 254), J.clean(r["subject"])))
+
+    def details(only):
+        out = []
+        for e in only:
+            d = detail(e)
+            if n_from.get(id(e)):
+                d["released"] = n_from[id(e)]
+            out.append(d)
+        return json.dumps(out)
+
+    if tagged:
+        # Only the releases may go, and only their wrappers are counted.
+        wraps = [e for e in held if n_from.get(id(e))]
+        return "\n".join(["D\t%d\t%s" % (len(wraps), details(wraps))] + rlines)
+    info = details(held)
     if not kept:
-        return "D\t%d\t%s" % (len(held), info)
+        return "\n".join(["D\t%d\t%s" % (len(held), info)] + rlines)
     at, frm, subject = parts[1], parts[2], parts[3]
     if held:
         row = row_from(kept, lk)
         if row is None:
-            return "D\t%d\t%s" % (len(held), info)
+            return "\n".join(["D\t%d\t%s" % (len(held), info)] + rlines)
         at, frm, subject = row
     if lk.get("want") == "read":
         with open(md_path, "w") as f:
             f.write(T.render_entries(kept, clean) + "\n")
         os.chmod(md_path, 0o600)
-    return "K\t%s\t%s\t%s\t%s\t%d\t%s" % (tid, at, frm, subject, len(held), info)
+    return "\n".join(["K\t%s\t%s\t%s\t%s\t%d\t%s" % (tid, at, frm, subject, len(held), info)] + rlines)
 
 
 def _judged(lines, mx):
-    """(rows, more, counted lines): the first mx kept, and what was looked at before the next."""
+    """(rows, more, counted lines): the first mx kept or released, and what was
+    looked at before the next. A released row carries a fifth field."""
     rows, more, counted = [], False, []
     for line in lines:
         f = line.rstrip("\n").split("\t")
-        if f[0] == "K" and len(f) >= 7:
+        if (f[0] == "K" and len(f) >= 7) or (f[0] == "R" and len(f) >= 5):
             if len(rows) < mx:
-                rows.append("\t".join(f[1:5]))
+                rows.append("\t".join(f[1:5]) + ("\treleased" if f[0] == "R" else ""))
                 counted.append(f)
             else:
                 more = True
@@ -490,9 +688,11 @@ def _judged(lines, mx):
 def rows(job, i, lines):
     out, more, counted = _judged(lines, job["lookups"][i]["max"])
     held = sum(int(f[5]) if f[0] == "K" else int(f[1]) for f in counted if f[0] in ("K", "D"))
+    n = sum(1 for r in out if r.endswith("\treleased"))
     if more:
         out.append("MORE")
     out.append("WITHHELD\t%d" % held)
+    out.append("RELEASED\t%d" % n)
     return out
 
 
@@ -506,24 +706,35 @@ def note(job, work):
         except OSError:
             continue
         _, _, counted = _judged(lines, lk["max"])
-        msgs, unread = [], 0
+        msgs, unread, rel = [], 0, []
         for f in counted:
             if f[0] == "U":
                 unread += 1
+                continue
+            if f[0] == "R":
+                rel.append(f)
                 continue
             try:
                 msgs += json.loads(f[6] if f[0] == "K" else f[2])
             except (IndexError, ValueError):
                 pass
-        if not msgs and not unread:
+        if not msgs and not unread and not rel:
             continue
         if msgs:
             out.append("  %d. %d message%s withheld as private:" % (i + 1, len(msgs), "" if len(msgs) == 1 else "s"))
             for m in msgs[:20]:
                 out.append("       %s  %s  %s" % (T.safe(m.get("date"), 40), T.safe(m.get("from"), 120),
                                                   T.safe(m.get("subject"), 120) or "(no subject)"))
+                if m.get("released"):
+                    out.append("         (it forwards %d third-party message%s; see below)" % (
+                        m["released"], "" if m["released"] == 1 else "s"))
             if len(msgs) > 20:
                 out.append("       ...and %d more" % (len(msgs) - 20))
+        if rel:
+            out.append("  %d. %d forwarded third-party message%s would be released, alone:" % (
+                i + 1, len(rel), "" if len(rel) == 1 else "s"))
+            for f in rel:
+                out.append("       %s  %s  %s" % (T.safe(f[2], 40), T.safe(f[3], 120), T.safe(f[4], 120)))
         if unread:
             out.append("  %d. %d matching thread%s could not be read, so %s left out." % (
                 i + 1, unread, "" if unread == 1 else "s", "it was" if unread == 1 else "they were"))
