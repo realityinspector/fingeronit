@@ -394,13 +394,29 @@ def describe(job):
     return "\n".join(lines)
 
 
-def reason(job, code):
+def reason(job, code, lazy=False):
+    if lazy:
+        return lazy_reason(job, code)
     s = "[%s] agent draft to %s" % (code, job["to"][0])
     if len(job["to"]) + len(job["cc"]) > 1:
         s += " +%d" % (len(job["to"]) + len(job["cc"]) - 1)
     s += ": " + (job.get("subject") or "reply in thread %s" % job["reply_to_thread"])
     if job["attach"]:
         s += ", %d file%s" % (len(job["attach"]), "" if len(job["attach"]) == 1 else "s")
+    return s[:200]
+
+
+def lazy_reason(job, code):
+    """The Touch ID prompt in lazy-trusted mode, where it is the whole review."""
+    n = len(job["to"]) + len(job["cc"])
+    s = "[%s] Save agent draft (not sent) to %s" % (code, job["to"][0])
+    if n > 1:
+        s += " +%d" % (n - 1)
+    s += ": " + (job.get("subject") or "reply in thread %s" % job["reply_to_thread"])
+    if job["attach"]:
+        s += ", %d file%s" % (len(job["attach"]), "" if len(job["attach"]) == 1 else "s")
+        if outside(job):
+            s += " (from a folder not yet allowed)"
     return s[:200]
 
 
@@ -621,7 +637,9 @@ def sent_describe(job):
         "at your drafts and at the one thread the draft belongs to."])
 
 
-def sent_reason(job, code):
+def sent_reason(job, code, lazy=False):
+    if lazy:
+        return "[%s] Tell agent whether draft %s was sent" % (code, job["draft_id"])
     return "[%s] agent asks: was draft %s sent?" % (code, job["draft_id"])
 
 
@@ -746,7 +764,7 @@ def main(argv):
         elif cmd == "describe":
             print(describe(json.load(sys.stdin)))
         elif cmd == "reason":
-            print(reason(json.load(sys.stdin), rest[0]))
+            print(reason(json.load(sys.stdin), rest[0], rest[1:2] == ["lazy"]))
         elif cmd == "args":
             for a in provider_args(json.load(sys.stdin)):
                 sys.stdout.write(a + "\0")
@@ -762,7 +780,7 @@ def main(argv):
         elif cmd == "sent-describe":
             print(sent_describe(json.load(sys.stdin)))
         elif cmd == "sent-reason":
-            print(sent_reason(json.load(sys.stdin), rest[0]))
+            print(sent_reason(json.load(sys.stdin), rest[0], rest[1:2] == ["lazy"]))
         elif cmd == "sent-search-args":
             for a in sent_search_args(json.load(sys.stdin)):
                 sys.stdout.write(a + "\0")

@@ -454,7 +454,32 @@ def describe(job, lim):
     return "\n".join(lines)
 
 
-def reason(job, code):
+def lazy_reason(job, code):
+    """The Touch ID prompt in lazy-trusted mode: the only place the human reads what
+    is about to go to the agent unreviewed. Structured fields only, never the
+    agent's purpose text. Most important first: macOS shows 140 characters."""
+    first = job["lookups"][0]
+    match = first.get("match", "address")
+    if match == "any":
+        who = "from anyone"
+    elif match == "domain":
+        who = "from @" + first["address"]
+    elif match == "address":
+        who = first["dir"] + " " + first["address"]
+    else:
+        who = 'named "%s"' % first["address"]
+    s = "[%s] Send agent now: %s" % (code, who)
+    if first["about"]:
+        s += " about " + " ".join(first["about"])
+    s += ", %dd, %d %s" % (first["days"], first["max"], "with text" if first["want"] != "list" else "rows")
+    if len(job["lookups"]) > 1:
+        s += ", +%d lookup%s" % (len(job["lookups"]) - 1, "" if len(job["lookups"]) == 2 else "s")
+    return s[:200]
+
+
+def reason(job, code, lazy=False):
+    if lazy and not job.get("human"):
+        return lazy_reason(job, code)
     first = job["lookups"][0]
     if job.get("human"):
         s = "[%s] your find: %s" % (code, one_line(first))
@@ -755,7 +780,7 @@ def main(argv):
         if cmd == "describe":
             print(describe(job, limits_from(rest[0])))
         elif cmd == "reason":
-            print(reason(job, rest[0]))
+            print(reason(job, rest[0], rest[1:2] == ["lazy"]))
         elif cmd == "clean":
             print(1 if job.get("clean", True) else 0)
         elif cmd == "count":

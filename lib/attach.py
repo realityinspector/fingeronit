@@ -97,8 +97,10 @@ def stage(job, shown, now=None):
     return job
 
 
-def reason(job, code):
+def reason(job, code, lazy=False):
     s = "agent attachments: thread %s" % job["thread"]
+    if lazy:
+        s = "Send agent now: the attachments of thread %s" % job["thread"]
     if code != "-":
         s = "[%s] %s" % (code, s)
     return s[:200]
@@ -208,7 +210,7 @@ def main(argv):
         elif cmd == "stage":
             print(json.dumps(stage(json.loads(sys.stdin.read()), rest[0])))
         elif cmd == "reason":
-            print(reason(json.loads(sys.stdin.read()), rest[0]))
+            print(reason(json.loads(sys.stdin.read()), rest[0], rest[1:2] == ["lazy"]))
         elif cmd == "describe":
             print(describe(json.loads(sys.stdin.read())))
         elif cmd == "collect":

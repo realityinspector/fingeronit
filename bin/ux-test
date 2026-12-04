@@ -90,6 +90,8 @@ case "\$cmd" in
     ;;
   unseal-stream)
     [[ "\$(head -c 7 "\$2")" == FINGER1 ]] || { printf 'stub: not a seal\n' >&2; exit 65; }
+    # What the Touch ID prompt would say (everything after --).
+    printf '%s\n' "\$*" >> "\$root/var/touch-reasons.log"
     if [[ -f "\$root/var/cancel-touch-once" ]]; then rm -f "\$root/var/cancel-touch-once"; exit 77; fi
     if [[ -f "\$root/var/hang-touch-once" ]]; then rm -f "\$root/var/hang-touch-once"; trap '' HUP; sleep 25; exit 77; fi
     printf '%064d\n' 0
@@ -1900,6 +1902,107 @@ def private_desk(root):
         {"wait": "Desk closed."}], 60)
     must(code == 0, "desk exit %s" % code)
 
+def lazy_desk(root):
+    """Lazy-trusted mode: a key at the desk, up to 24 hours, Touch ID only, the
+    prompt names what goes to the agent, Cancel is a no, and it ends by itself."""
+    import json
+    hour = 15
+    os.environ["FINGERONIT_LAZY_HOUR_SECONDS"] = str(hour)
+    with open(os.path.join(root, "lockenv.local.cfg"), "w") as f:
+        f.write("private_participants = me@example.com, Partner.Person+x@example.org, partner.person@example.org\n")
+    home = os.environ["HOME"]
+    ok = os.path.join(home, "lazy-ok")
+    newdir = os.path.join(home, "lazy-new")
+    os.makedirs(ok, exist_ok=True)
+    os.makedirs(newdir, exist_ok=True)
+    with open(os.path.join(root, "lockenv.cfg"), "a") as f:
+        f.write("agent_draft_folders = %s\n" % ok)
+    body = os.path.join(ok, "body.md")
+    open(body, "w").write("Hi Pat,\n\nPlan attached.\n")
+    card = os.path.join(newdir, "card.png")
+    open(card, "w").write("CARD")
+    reasons = os.path.join(root, "var", "touch-reasons.log")
+    audit = os.path.join(root, "var/instances/temp/audit.log")
+    ask = ["--purpose", "Find the plans Bryan sent me this month", "--from", "bryan@example.com",
+           "--days", "30", "--read"]
+    state = {}
+    def last_reason():
+        return open(reasons).read().splitlines()[-1].split(" -- ", 1)[-1]
+    def turned_on(root, slice_):
+        state["on"] = time.time()
+        state["p"] = ask_cmd(root, *ask, wait=False)
+    def asked(root, slice_):
+        must("[y/N]" not in slice_, "lazy mode still asked for y: " + slice_)
+        p = state["p"]
+        out, err = p.communicate(timeout=20)
+        must(p.returncode == 0, "lazy ask exit %s: %s %s" % (p.returncode, out, err))
+        lk = json.loads(out.decode())["lookups"][0]
+        must(sorted(t["id"] for t in lk["threads"]) == ["7001", "7003"] and lk["withheld_private"] == 2,
+             "the private filter did not hold in lazy mode: %s" % lk)
+        must("PRIVATE" not in out.decode() and "SECRET-SUBJECT" not in out.decode(), "private mail reached the agent")
+        r = last_reason()
+        must("Send agent now: from bryan@example.com, 30d, 3 with text" in r, "the Touch ID prompt lacks the summary: " + r)
+        must("plans Bryan" not in r, "the agent's own purpose text was put on the Touch ID prompt: " + r)
+        must(len(r) <= 140, "the summary is longer than macOS shows: %d" % len(r))
+        open(os.path.join(root, "var", "cancel-touch-once"), "w").close()
+        state["p"] = ask_cmd(root, *ask, wait=False)
+    def cancelled(root, slice_):
+        out, _ = state["p"].communicate(timeout=20)
+        must(state["p"].returncode == 3 and b"said no" in out, "Cancel in lazy mode was not a no: %s" % out)
+        state["p"] = attach_cmd(root, "--purpose", "Read the menu Bryan attached", "--thread", "7001", wait=False)
+    def attached(root, slice_):
+        out, err = state["p"].communicate(timeout=20)
+        must(state["p"].returncode == 0, "lazy attachments exit %s: %s %s" % (state["p"].returncode, out, err))
+        must([f["name"] for f in json.loads(out.decode())["files"]] == ["menu.txt"], "wrong files: %s" % out)
+        must("Send agent now: the attachments of thread 7001" in last_reason(), "attach prompt: " + last_reason())
+        state["p"] = draft_cmd(root, "--purpose", "Send Pat the plan we talked about", "--to", "pat@example.com",
+                               "--subject", "The plan", "--body-file", body, "--attach", card, wait=False)
+    def drafted(root, slice_):
+        out, err = state["p"].communicate(timeout=20)
+        must(state["p"].returncode == 0, "lazy draft exit %s: %s %s" % (state["p"].returncode, out, err))
+        r = last_reason()
+        must("Save agent draft (not sent) to pat@example.com: The plan, 1 file (from a folder not yet allowed)" in r,
+             "draft prompt: " + r)
+        local = open(os.path.join(root, "lockenv.local.cfg")).read()
+        must(newdir not in local and os.path.realpath(newdir) not in local, "lazy mode allowed a folder for good")
+        log = open(audit).read()
+        must("desk lazy-on hours=3" in log and "lazy=1" in log, "lazy mode was not audited: " + log[-800:])
+        must(time.time() - state["on"] < 3 * hour, "the lazy steps took longer than the test window")
+    def back(root, slice_):
+        must(time.time() - state["on"] >= 3 * hour - 1, "lazy mode ended early")
+        must("desk lazy-off why=expired" in open(audit).read(), "the fallback was not audited")
+        state["p"] = ask_cmd(root, *ask, wait=False)
+    def strict_no(root, slice_):
+        out, _ = state["p"].communicate(timeout=20)
+        must(state["p"].returncode == 3, "a no after lazy mode was not passed on: %s" % out)
+    steps = [
+        {"wait": "l turns on lazy-trusted mode", "send": "l"},
+        {"wait": "(1-24, Enter = not now)? ", "send": "25\r"},
+        {"wait": "Not turned on."},
+        {"wait": "l turns on lazy-trusted mode", "send": "l"},
+        {"wait": "(1-24, Enter = not now)? ", "send": "3\r"},
+        {"wait": "Lazy-trusted mode is on for 3 hours."},
+        {"wait": "l ends it now.", "check": turned_on},
+        {"wait": "Lazy-trusted: no y needed."},
+        {"wait": "Sent."},
+        {"wait": "l ends it now.", "check": asked},
+        {"wait": "Said no on the Touch ID prompt."},
+        {"wait": "l ends it now.", "check": cancelled},
+        {"wait": "Sent. The files are in"},
+        {"wait": "l ends it now.", "check": attached},
+        {"wait": "Draft saved in HEY. It was not sent."},
+        {"wait": "l ends it now.", "check": drafted},
+        {"wait": "Lazy-trusted mode is off"},
+        {"wait": "l turns on lazy-trusted mode", "check": back},
+        {"wait": "Approve with Touch ID? [y/N] ", "send": "n\r"},
+        {"wait": "Said no. The agent was told."},
+        {"wait": "l turns on lazy-trusted mode", "check": strict_no, "send": "q"},
+        {"wait": "Desk closed."},
+    ]
+    code, text = drive(root, ["desk"], steps, 150)
+    must(code == 0, "desk exit %s" % code)
+    del os.environ["FINGERONIT_LAZY_HOUR_SECONDS"]
+
 def draft_cmd(root, *args, wait=True, stdin=None):
     import subprocess
     p = subprocess.Popen([os.path.join(root, "fingeronit"), "draft", *args],
@@ -2058,7 +2161,8 @@ def desk_orphan(root):
         signal.signal(signal.SIGHUP, signal.SIG_IGN)  # bash keeps an ignored signal ignored
         os.chdir(root)
         os.execv(root + "/fingeronit", [root + "/fingeronit", "desk"])
-    buf, idx, _ = read_until(pid, fd, b"", 0, "Waiting for agent requests", time.time() + 30)
+    # The banner's last line: the desk is idle in its loop when the terminal goes.
+    buf, idx, _ = read_until(pid, fd, b"", 0, "for up to 24 hours.", time.time() + 30)
     os.close(fd)
     end = time.time() + 10
     while time.time() < end:
@@ -2319,7 +2423,8 @@ if __name__ == "__main__":
      "hangup": hangup, "orphaned": orphaned, "owned-elsewhere": owned_elsewhere,
      "signin-gmail": signin_gmail, "login-cli": login_cli, "gmail-export": gmail_export,
      "gmail-session": gmail_session, "desk": desk, "drafts": drafts, "desk-gone": desk_gone, "desk-orphan": desk_orphan,
-     "local-nl": local_nl, "nudge": nudge, "sentcheck": sentcheck, "private": private_desk}[name](root)
+     "local-nl": local_nl, "nudge": nudge, "sentcheck": sentcheck, "private": private_desk,
+     "lazy": lazy_desk}[name](root)
 PY
   chmod 700 "$1"
 }
@@ -2424,6 +2529,12 @@ root="$ROOT"
 python3 "$root/drive.py" "$root" signin
 python3 "$root/drive.py" "$root" private
 pass "private participants: their messages never reach an agent; mixed threads keep the rest; only the human sees what was withheld"
+
+make_root
+root="$ROOT"
+python3 "$root/drive.py" "$root" signin
+python3 "$root/drive.py" "$root" lazy
+pass "lazy-trusted: a desk key, Touch ID only, the prompt names what goes out, Cancel is a no, it ends by itself"
 
 make_root
 root="$ROOT"

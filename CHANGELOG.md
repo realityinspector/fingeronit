@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0 (2026-12-04)
+
+- **Lazy-trusted mode.** Press `l` at the desk and choose 1 to 24 hours. Agent requests then go straight to Touch ID with no `y`, and what they get goes straight to the agent with no second `y`. The Touch ID prompt carries a summary of the action (lookups, draft recipients and subject, attachments thread, sent check), built from the request's checked fields and never from the agent's purpose text. Keep sealed is a no (exit 3); failures are not retried. It falls back to the usual two questions by itself when the time runs out, when you press `l` again, or when the desk closes. It is kept only in the desk's memory. The private filter is unchanged. A draft from a folder not yet allowed is allowed for that draft only. Audited as `lazy-on`, `lazy=1` and `lazy-off`.
+
 ## 0.8.0 (2026-12-03)
 
 - **Private participants.** Messages whose From, To, Cc and Bcc are all in one private set (`private_participants`, `private_set.NAME` in `lockenv.cfg` or `lockenv.local.cfg`) never reach an agent. The desk screens every message of every matching thread before anything is listed, counted toward `--max` or `more_matched`, or given a share of `--chars`. Mixed threads keep their other messages; a thread with none left is dropped whole. Quotes of private messages are removed from clean text, and with `--full` the quoting message is withheld. Missing or unreadable headers are withheld. Agents get only `"withheld_private": N` per lookup; you see each withheld message's sender, subject and date at the desk.
