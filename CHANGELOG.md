@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.1 (2026-12-05)
+
+- `fingeronit-mcp`: a call still waiting at the desk when the client closes stdin now finishes and answers, instead of being dropped after 5 seconds (a request you approved could have gone nowhere).
+
 ## 0.10.0 (2026-12-05)
 
 - **MCP server.** `bin/fingeronit-mcp` offers `ask`, `draft`, `attachments` and `sent` as MCP tools over stdio, for agents that speak MCP. Each call runs `bin/fingeronit COMMAND --json` with the request on stdin, so every rule, the desk, Touch ID and the private filter apply unchanged; it can run no other command. `check` and `wait_seconds` map to `--check` and `--wait`; the exit code comes back in the text and as `exit_code`, with what it means. Progress notifications every 15 seconds while your human decides. Standard library only.

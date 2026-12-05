@@ -15,7 +15,6 @@ import os
 import subprocess
 import sys
 import threading
-import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # FINGERONIT_MCP_BIN is for tests/test_mcp.py: whoever starts this server
@@ -110,6 +109,7 @@ TOOLS = [
 BY_NAME = {t["name"]: t for t in TOOLS}
 
 _out = threading.Lock()
+CALLS = []
 
 
 def send(msg):
@@ -227,7 +227,9 @@ def handle(msg):
             except OSError as e:
                 reply(rid, {"content": [{"type": "text", "text": "fingeronit could not run: %s" % e}],
                             "isError": True})
-        threading.Thread(target=run, daemon=True).start()
+        t = threading.Thread(target=run, daemon=True)
+        CALLS.append(t)
+        t.start()
     else:
         reply(rid, error={"code": -32601, "message": "unknown method %r" % method})
 
@@ -244,10 +246,10 @@ def main():
             continue
         if isinstance(msg, dict):
             handle(msg)
-    # stdin closed: let calls still waiting on the desk finish their answers.
-    deadline = time.time() + 5
-    while threading.active_count() > 1 and time.time() < deadline:
-        time.sleep(0.1)
+    # stdin closed: calls still waiting on the desk finish and answer (each ends
+    # by its own wait_seconds), so a request your human approves is not lost.
+    for t in CALLS:
+        t.join(MAX_WAIT + 180)
 
 
 if __name__ == "__main__":

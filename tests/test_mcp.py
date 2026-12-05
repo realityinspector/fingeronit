@@ -137,6 +137,21 @@ class Mcp(unittest.TestCase):
             self.assertTrue(r["isError"])
         self.assertFalse(os.path.exists(os.path.join(self.d, "calls.jsonl")))
 
+    def test_closing_stdin_still_answers_a_waiting_call(self):
+        slow = os.path.join(self.d, "fingeronit")
+        with open(slow) as f:
+            body = f.read()
+        with open(slow, "w") as f:
+            f.write(body.replace('input="$(cat)"', 'input="$(cat)"; sleep 7'))
+        self.s.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                                         "params": {"name": "sent", "arguments": {"draft_id": "777"}}}) + "\n")
+        self.s.p.stdin.close()
+        m = json.loads(self.s.p.stdout.readline())
+        self.assertEqual(m["id"], 9)
+        self.assertFalse(m["result"]["isError"])
+        self.s.p.wait(timeout=10)
+        self.s.p.stdin = open(os.devnull, "w")
+
     def test_bad_json_line_does_not_kill_the_server(self):
         self.s.p.stdin.write("not json\n")
         self.s.p.stdin.flush()
