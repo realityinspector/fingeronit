@@ -1,0 +1,7 @@
+#!/bin/bash
+# fingeronit as an MCP server (stdio) for agents: tools ask, draft, attachments
+# and sent, each the same as bin/fingeronit COMMAND --json, through your desk.
+#   claude mcp add fingeronit -- /full/path/to/bin/fingeronit-mcp
+set -eu
+here="$(cd "$(dirname "$0")" && pwd -P)"
+exec /usr/bin/python3 -I "$here/../lib/mcp.py" "$@"

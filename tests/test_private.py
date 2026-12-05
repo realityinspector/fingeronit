@@ -596,6 +596,20 @@ class Forwards(unittest.TestCase):
         for leak in ("FORWARDER-NOTE", "Can AI answer", "Fwd:", ME, "Forwarded message", when(2)[:16]):
             self.assertNotIn(leak, blob)
 
+    def test_other_domain_or_sender_is_not_released(self):
+        # A forward from some other firm matches neither a domain nor an address lookup for this one.
+        body = forward_body(frm="Lee Other <lee@otherfirm.example.org>", cc="")
+        for lk in (firm_lookup(), firm_lookup(address="example.net"), lookup(address=FIRM),
+                   lookup(address=FIRM, d="to")):
+            ans = self.run_one({"958": [wrapper(body)]}, ["958"], lk)
+            got = ans["lookups"][0]
+            self.assertEqual((got["threads"], got["released_forwards"]), ([], 0), lk)
+            self.assertNotIn("FIRM-BODY", json.dumps(ans))
+        # A subdomain of the lookup's domain does match, as it does for ordinary mail.
+        body = forward_body(frm="Dana <dana@mail.lawfirm.example.net>")
+        ans = self.run_one({"959": [wrapper(body)]}, ["959"], firm_lookup())
+        self.assertEqual(ans["lookups"][0]["released_forwards"], 1)
+
     def test_1_exact_address_too(self):
         ans = self.run_one({"950": [wrapper(forward_body())]}, ["950"], lookup(address=FIRM))
         self.assertEqual([t["id"] for t in ans["lookups"][0]["threads"]], ["fwd-950-1"])

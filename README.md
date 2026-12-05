@@ -255,6 +255,14 @@ bin/fingeronit attachments --purpose "Read the signed lease Christine attached" 
 - **Never a private message's files.** The thread is screened first: attachments of private messages are left out (you are told how many), and a thread of only private messages is refused as if it had never been sent.
 - **Where they land.** On yes, the files are copied to `~/fingeronit-attachments/THREAD-ID/` (mode 700) and the agent gets their paths, sizes and hashes. On no, the review copy is shredded. The same bytes attached twice come once; at most 50 files. Delete that folder whenever you like.
 
+**MCP.** Agents that speak MCP (Claude Code, Claude Desktop and others) can use `bin/fingeronit-mcp` instead of the shell commands. It offers four tools, `ask`, `draft`, `attachments` and `sent`, and each runs `bin/fingeronit COMMAND --json`, so the rules, the desk, Touch ID and the private filter are exactly the same. It runs nothing else and holds nothing. Standard library Python only. To add it to Claude Code:
+
+```
+claude mcp add fingeronit -- /full/path/to/fingeronit/bin/fingeronit-mcp
+```
+
+A call waits for you at the desk, up to 600 seconds by default (`wait_seconds`, 3600 at most); it sends progress every 15 seconds to a client that asks for it. If your client gives up on long tool calls sooner, raise its tool timeout (Claude Code: `MCP_TOOL_TIMEOUT`, in milliseconds).
+
 **Nudges.** A desk left open in another window is easy to miss, so it nudges you while a request waits: a macOS notification (`terminal-notifier` if installed, else `osascript`) and the terminal bell. It nudges when the request arrives, again every few minutes, and once more shortly before the agent's own `--wait` runs out ("draft 3f2a9c times out in 60 s").
 
 - **A nudge carries no mail.** It says only the kind (`ask`, `draft`, `sent` or `attach`) and a short id, the same six characters the agent prints. The purpose, addresses, subjects and bodies stay in the desk window, because a notification can show on a locked screen or in a screen share.
@@ -318,6 +326,7 @@ If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AG
 | `lib/keeper` | Holds an open login; runs `hey` or `gmail.py` only for its ticket (bash). Mirrors the provider table. |
 | `lib/providers/gmail.py` | The Gmail provider: a CLI with the same JSON shapes as `hey`'s, on `/usr/bin/python3`. |
 | `lib/job.py` | The shape of an agent request: checks it, describes it, turns it into searches, filters and trims the results. |
+| `bin/fingeronit-mcp`, `lib/mcp.py` | The MCP server: the four agent commands as MCP tools, through the desk. Tested by `tests/test_mcp.py`. |
 | `lib/private.py` | The private-participant filter: which messages are private, quotes of them, and what is left of each thread, its attachments and sent checks. Tested by `tests/test_private.py`. |
 | `lib/draft.py` | An agent's draft and sent check: the rules, what you see, and what the agent gets back. Tested by `tests/test_draft.py`. |
 | `lib/attach.py` | An agent's attachments request: the rules, and the files' names, sizes and hashes. |

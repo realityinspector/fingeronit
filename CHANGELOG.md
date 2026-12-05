@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0 (2026-12-05)
+
+- **MCP server.** `bin/fingeronit-mcp` offers `ask`, `draft`, `attachments` and `sent` as MCP tools over stdio, for agents that speak MCP. Each call runs `bin/fingeronit COMMAND --json` with the request on stdin, so every rule, the desk, Touch ID and the private filter apply unchanged; it can run no other command. `check` and `wait_seconds` map to `--check` and `--wait`; the exit code comes back in the text and as `exit_code`, with what it means. Progress notifications every 15 seconds while your human decides. Standard library only.
+- Tests: a forward from another sender or domain is not released by a lookup for this one.
+
 ## 0.9.3 (2026-12-04)
 
 - **Turning on lazy-trusted mode takes Touch ID**, whether by `desk --lazy` or by typing `LAZY` at the desk. The prompt names the hours. Cancelled, the desk stays in its usual mode (audited `lazy-refused`). It uses the installed `finger-touch` as it is (a Touch ID check on an account that never holds a key), so nothing is rebuilt and the seal key is untouched. Turning it off needs no Touch ID.
