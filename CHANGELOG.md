@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.3 (2026-12-04)
+
+- **Turning on lazy-trusted mode takes Touch ID**, whether by `desk --lazy` or by typing `LAZY` at the desk. The prompt names the hours. Cancelled, the desk stays in its usual mode (audited `lazy-refused`). It uses the installed `finger-touch` as it is (a Touch ID check on an account that never holds a key), so nothing is rebuilt and the seal key is untouched. Turning it off needs no Touch ID.
+
 ## 0.9.2 (2026-12-04)
 
 - **Forwards between your private participants.** A third-party message forwarded inside a private message (Gmail, Apple/HEY and Outlook forward formats) is released on its own when its own From, To, Cc and Date read cleanly and name someone outside the set. It goes to the agent as its own item (`fwd-THREAD-N`, `"released_from_private_forward": true`) with its own headers, date, subject and text, never the forwarder's note or the wrapper's headers. It is matched, dated and given its `--chars` share by its own headers and text. `withheld_private` still counts the wrapper; each lookup adds `released_forwards`. Unreadable headers, blocks only among the set, and private quotes inside a block stay withheld; a nested private forward is cut out. The desk names each released message and offers `f` to send the rest without them. `release_private_forwards = false` in `lockenv.cfg` or `lockenv.local.cfg` restores 0.8.0 behaviour; no agent flag or field sets it. `doctor` says which way it is set.

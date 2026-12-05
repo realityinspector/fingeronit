@@ -31,7 +31,7 @@ TOUCH="$BIN/finger-touch"
 LIVE="$ROOT/var/live"
 INSTANCES="$ROOT/var/instances"
 DEFAULT_NAME="temp"
-FINGERONIT_VERSION="0.9.2"
+FINGERONIT_VERSION="0.9.3"
 SELF_MTIME="$(stat -f %m "$BIN/fingeronit" 2>/dev/null || printf 0)"
 EXAMPLE_SENDER="news@example.com"
 EXPORT_AUTO=0
@@ -3897,8 +3897,22 @@ desk_lazy_explain() {
   printf 'Cancel on the prompt says no. Private mail is still withheld. It ends by itself.\n'
 }
 
+# Turning lazy-trusted on takes your finger. finger-touch has no plain "check"
+# command, and rebuilding it would orphan the seal key, so this uses drop on an
+# account that never holds a key: Touch ID first, then nothing to delete.
+LAZY_GATE_ACCOUNT="gate/lazy-trusted"
 desk_lazy_on() {
-  local h="$1" how="$2"
+  local h="$1" how="$2" st=0
+  touch_code_new
+  { printf 'Touch ID code %s. Approve only a prompt that shows it.\n' "$TOUCH_CODE" > /dev/tty; } 2> /dev/null || true
+  "$TOUCH" drop "$LAZY_GATE_ACCOUNT" -- \
+    "[$TOUCH_CODE] Turn on lazy-trusted for ${h}h: Touch ID alone approves agent requests" 2> /dev/null || st=$?
+  TOUCH_CODE=""
+  if [[ "$st" -ne 0 ]]; then
+    audit "$DESK_NAME" desk lazy-refused "hours=$h" "from=$how" "touch=$st"
+    printf 'Lazy-trusted mode stays off: Touch ID was %s.\n' "$([[ "$st" -eq 77 ]] && printf cancelled || printf 'not confirmed')"
+    return 0
+  fi
   DESK_LAZY_UNTIL=$(( $(date +%s) + h * DESK_LAZY_HOUR ))
   audit "$DESK_NAME" desk lazy-on "hours=$h" "from=$how"
   printf 'Lazy-trusted mode is on for %s hour%s.\n' "$h" "$([[ "$h" -eq 1 ]] || printf s)"

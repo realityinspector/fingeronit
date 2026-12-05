@@ -102,6 +102,8 @@ case "\$cmd" in
     cp "\$2" "\$3"
     ;;
   drop)
+    printf '%s\n' "\$*" >> "\$root/var/touch-reasons.log"
+    if [[ -f "\$root/var/cancel-touch-once" ]]; then rm -f "\$root/var/cancel-touch-once"; exit 77; fi
     for account in "\$@"; do
       [[ "\$account" == "--" ]] && break
       rm -f "\$(marker "\$account")"
@@ -1978,6 +1980,16 @@ def lazy_desk(root):
     state = {}
     def last_reason():
         return open(reasons).read().splitlines()[-1].split(" -- ", 1)[-1]
+    def cancel_next(root, slice_):
+        open(os.path.join(root, "var", "cancel-touch-once"), "w").close()
+    def gate_asked(root, slice_):
+        must("Turn on lazy-trusted for 3h" in last_reason() and "gate/lazy-trusted -- " in open(reasons).read(),
+             "turning lazy on did not ask Touch ID: " + last_reason())
+        must("desk lazy-refused" in open(audit).read() and "lazy-on" not in open(audit).read(),
+             "a cancelled Touch ID still turned lazy mode on")
+    def gate_passed(root, slice_):
+        must(open(reasons).read().count("Turn on lazy-trusted for 3h") == 2, "the second turn-on skipped Touch ID")
+        must(os.path.exists(os.path.join(root, "var", "keys")) , "the seal markers went missing")
     def turned_on(root, slice_):
         state["on"] = time.time()
         state["p"] = ask_cmd(root, *ask, wait=False)
@@ -2029,9 +2041,12 @@ def lazy_desk(root):
         {"wait": "Type LAZY (or just l)", "send": "l"},
         {"wait": "(1-24, Enter = not now)? ", "send": "25\r"},
         {"wait": "Not turned on."},
-        {"wait": "Type LAZY (or just l)", "send": "LAZY\r"},
+        {"wait": "Type LAZY (or just l)", "check": cancel_next, "send": "l"},
+        {"wait": "(1-24, Enter = not now)? ", "send": "3\r"},
+        {"wait": "Lazy-trusted mode stays off: Touch ID was cancelled."},
+        {"wait": "Type LAZY (or just l)", "check": gate_asked, "send": "LAZY\r"},
         {"wait": "LAZY: for how many hours (1-24, Enter = not now)? ", "send": "3\r"},
-        {"wait": "Lazy-trusted mode is on for 3 hours."},
+        {"wait": "Lazy-trusted mode is on for 3 hours.", "check": gate_passed},
         {"wait": "l ends it now.", "check": turned_on},
         {"wait": "Lazy-trusted: no y needed."},
         {"wait": "Sent."},
@@ -2053,7 +2068,8 @@ def lazy_desk(root):
     must(code == 0, "desk exit %s" % code)
     # From the command line: desk --lazy HOURS, or --lazy alone (asks), and a bad number is refused.
     code, text = drive(root, ["desk", "--lazy", "2"], [
-        {"wait": "Lazy-trusted mode is on for 2 hours."},
+        {"wait": "Lazy-trusted mode is on for 2 hours.", "check": lambda root, sl: must(
+            "Turn on lazy-trusted for 2h" in last_reason(), "desk --lazy skipped Touch ID")},
         {"wait": "l ends it now.", "send": "l"},
         {"wait": "Lazy-trusted mode is off"},
         {"wait": "Type LAZY (or just l)", "send": "q"},
