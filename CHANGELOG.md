@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.0 (2026-12-11)
+
+- **`./fingeronit.sh onboard`: Gmail setup in the browser.** A one-time page on 127.0.0.1 (random port, secret path, Host and header checked, closes itself) walks through Apple's command line tools, the build, making your own Google key (a link to each Google Cloud page, in order), dropping the downloaded key file in, your private people (written to `lockenv.local.cfg`, mode 600), then sign-in. Sign-in and the seal run in the Terminal that started it, with Google's page and Touch ID as before; the key file's temp copy is overwritten and removed after. Ends with doctor's checks and a button that opens the desk. Standard library only.
+
 ## 0.10.1 (2026-12-05)
 
 - `fingeronit-mcp`: a call still waiting at the desk when the client closes stdin now finishes and answers, instead of being dropped after 5 seconds (a request you approved could have gone nowhere).

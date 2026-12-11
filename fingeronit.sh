@@ -6,6 +6,7 @@
 #   ./fingeronit.sh desk --lazy [HOURS]      the same, in lazy-trusted mode (Touch ID only, 1-24 hours)
 #   ./fingeronit.sh "find my Hyatt number"   plain language, through a model on this Mac
 #   ./fingeronit.sh setup [NAME]             build, sign in, check the local model
+#   ./fingeronit.sh onboard                  set up Gmail step by step, in your browser
 #   ./fingeronit.sh COMMAND ...              any fingeronit command (./fingeronit.sh help)
 #
 # Setting up means: build once (bin/build), and sign in once per instance.
@@ -49,6 +50,17 @@ case "${1:-}" in
   setup)
     shift
     exec "$fo" setup "$@"
+    ;;
+  onboard)
+    # A page in your browser that sets up Gmail step by step (lib/onboard.py).
+    # macOS's python3 needs Apple's command line tools first.
+    if ! /usr/bin/xcode-select -p > /dev/null 2>&1; then
+      /usr/bin/xcode-select --install 2> /dev/null || true
+      printf 'A window asks to install Apple'"'"'s command line tools. Click Install, wait until it is done,\n'
+      printf 'then run this again: ./fingeronit.sh onboard\n'
+      exit 0
+    fi
+    exec /usr/bin/python3 -I "$here/lib/onboard.py"
     ;;
   *)
     # A sentence is plain language: one quoted argument with spaces, or several

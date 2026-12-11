@@ -4,6 +4,9 @@
 library only). Google does not let apps share one login, so you create your
 own small OAuth client. It takes about five minutes and is free.
 
+The easy way: run `./fingeronit.sh onboard`. A page in your browser does all of
+the steps below with you, then signs in.
+
 ## 1. Create your own OAuth client
 
 1. Go to <https://console.cloud.google.com/> and create a project (any name).

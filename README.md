@@ -55,7 +55,9 @@ Optional: `source bin/activate` puts `fingeronit` on your `PATH` from anywhere, 
 
 `fingeronit login [--provider hey|gmail] [NAME]` signs one in. The choice is saved as `var/instances/<name>/provider` (no file means `hey`), and shown in the menu and in `fingeronit status`. The provider table lives in one place in `bin/fingeronit`, and is mirrored in `lib/keeper`.
 
-**Gmail setup:** Google does not let apps share one login, so you make your own free OAuth client (a "Desktop app", about five minutes) and hand its JSON file to `fingeronit login --provider gmail --client FILE` (or answer the question it asks). [docs/gmail.md](docs/gmail.md) walks through it. The Gmail provider asks Google only for `gmail.readonly`: it can read, never send, change or delete.
+**Gmail setup, the easy way:** run `./fingeronit.sh onboard` in Terminal. A page opens in your browser and walks through it step by step: Apple's tools, getting fingeronit ready, making your Google key (with a link to each Google page), your private people, then Google sign-in and Touch ID. It runs only on this Mac (127.0.0.1, a secret one-time address), sees no mail, and closes when you are done.
+
+**Gmail setup, by hand:** Google does not let apps share one login, so you make your own free OAuth client (a "Desktop app", about five minutes) and hand its JSON file to `fingeronit login --provider gmail --client FILE` (or answer the question it asks). [docs/gmail.md](docs/gmail.md) walks through it. The Gmail provider asks Google only for `gmail.readonly`: it can read, never send, change or delete.
 
 Through the keeper, `gmail` may do only: `search`, `thread read`, `attachment list`, `attachment save`, `draft list`, `draft show`, `auth status`, `version`, and `help`. Everything else is refused.
 
@@ -326,6 +328,7 @@ If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AG
 | `lib/keeper` | Holds an open login; runs `hey` or `gmail.py` only for its ticket (bash). Mirrors the provider table. |
 | `lib/providers/gmail.py` | The Gmail provider: a CLI with the same JSON shapes as `hey`'s, on `/usr/bin/python3`. |
 | `lib/job.py` | The shape of an agent request: checks it, describes it, turns it into searches, filters and trims the results. |
+| `lib/onboard.py` | `./fingeronit.sh onboard`: the one-time setup page for Gmail. Tested by `tests/test_onboard.py`. |
 | `bin/fingeronit-mcp`, `lib/mcp.py` | The MCP server: the four agent commands as MCP tools, through the desk. Tested by `tests/test_mcp.py`. |
 | `lib/private.py` | The private-participant filter: which messages are private, quotes of them, and what is left of each thread, its attachments and sent checks. Tested by `tests/test_private.py`. |
 | `lib/draft.py` | An agent's draft and sent check: the rules, what you see, and what the agent gets back. Tested by `tests/test_draft.py`. |
