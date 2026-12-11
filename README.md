@@ -278,6 +278,38 @@ A call waits for you at the desk, up to 600 seconds by default (`wait_seconds`, 
 - Run agents in a sandbox that cannot write this folder, such as Claude Code's sandbox, or with this repo outside their writable paths.
 - Cancel any Touch ID prompt that appears when you did not just press `y`, or whose code does not match the one on screen.
 
+## Menu bar app
+
+A small macOS app replaces the Terminal window that holds the desk. It lives in the menu bar, can start at login, and pops up a panel for each agent request.
+
+```sh
+bin/build-app          # builds app/build/Fingeronit.app (ad-hoc signed)
+open app/build/Fingeronit.app
+```
+
+- **It runs the same desk.** The app starts `/bin/bash ROOT/bin/fingeronit desk --app NAME` inside a pseudo-terminal and answers by typing the keys you would (`y`, `n`, `a`, `l`, hours). Nothing of the desk is rewritten, and the app never touches the keychain, `var/` or the seal. `bin/build-app` compiles only the app; it never rebuilds or re-signs `bin/finger-touch`.
+- **A panel per request** comes to the front with a sound: what is asked, the 4-letter Touch ID code (the same code the Touch ID prompt shows; approve only a prompt that matches), then, after Touch ID, what would go to the agent. Stepped mode: Approve / Deny, then Send / Keep. Drafts: Save / Save and always allow these folders / Deny (editing the body is not offered in the app; use the Terminal desk). Above Approve you can choose "Turn on lazy-trusted for N h": Touch ID asks to turn it on, then for the request. In lazy-trusted mode the panel only informs.
+- **Menu:** status line (idle, request waiting, lazy-trusted with time left, desk not running), turn lazy-trusted on or off, Settings, Restart desk, Quit. A desk that exits unexpectedly is restarted with a growing wait (1 to 30 s).
+- **Settings:** instance name, default lazy hours, start at login (writes `~/Library/LaunchAgents/com.fingeronit.app.plist`; it takes effect at your next login), the `private_participants` line of `lockenv.local.cfg` (mode 600, other lines kept), Check setup (`bin/fingeronit doctor`), Set up Gmail (opens Terminal on `./fingeronit.sh onboard`, since sign-in needs a terminal), version.
+- **Security model.** Only a click on a panel button answers the desk. The app has no socket, URL scheme, AppleScript dictionary, XPC service or other way in, and opens no network listener, so an agent cannot approve through it. (A program that is allowed to control your screen, under System Settings > Privacy > Accessibility, could click any button on any app; that is true of every Mac app and is why Touch ID is still needed.) Lazy-trusted mode is turned on only from the menu or the panel, and always through the desk's own Touch ID gate. Every request still ends in Touch ID, which shows the desk's own prompt text because the desk runs under `bin/fingeronit`.
+- **Tests:** `bin/build-app --test` runs the app's self-test (event parser, panel state machine, the login item written to a temporary home, private participants, a pty check) and drives a stub desk through the app's own pty code. The `desk --app` event protocol is tested in `bin/ux-test` (`UX_ONLY=app bin/ux-test` runs just that part).
+
+### The `desk --app` event protocol
+
+With `--app` the desk prints the usual text and, for each step, one more line: the ASCII record separator (0x1e), a JSON object, a newline. Prompts still read from the terminal.
+
+| event | fields | when |
+| --- | --- | --- |
+| `ready` | name, provider, version | the desk is open |
+| `waiting` | lazy_until (epoch, 0 = off) | the desk is idle again |
+| `request` | kind (ask, draft, sent, attach), id (6 chars), text, lazy | a request is shown |
+| `prompt` | q (approve, send, draft, retry, lazy_hours), keys | the desk is about to read an answer. approve: `y`, `n`, `l1-24` (`lN` = lazy-trusted for N hours, then approve); send: `y`, `n`, and `f` when forwards were released; draft: `y`, `n`, and `a` when folders are outside the allowed ones; retry: `y`, `n`; lazy_hours: `1-24` |
+| `touch_code` | code, for (request, lazy) | the code on the next Touch ID prompt |
+| `review` | kind, id, text, note | what would go to the agent |
+| `result` | id, outcome (sent, said_no, kept, failed), message | the agent was answered |
+| `lazy` | on, until, why (desk, start, panel, ended, expired, refused) | lazy-trusted changed |
+| `closed` | | the desk closed |
+
 ## What it protects, and what it does not
 
 | Protected | Not protected |
@@ -338,6 +370,7 @@ If you are an AI agent working in a checkout of this repo, read [`AGENTS.md`](AG
 | `bin/install-keeper` | Creates `_fingeronit`, installs the keeper (and `hey`, `gmail.py`), adds the sudoers rule. |
 | `bin/build` | Compiles and signs the Swift tools; fetches and verifies the pinned HEY CLI. |
 | `bin/activate` | Puts fingeronit on `PATH`; makes a bare `hey` refuse. |
+| `app/`, `bin/build-app` | The menu bar app (Swift) and its build script; see "Menu bar app". |
 | `bin/ux-test` | End-to-end test of the menu and exports on stubs, for both providers. |
 | `lib/providers/gmail.py` | The read-only Gmail client (Python, standard library only). |
 | `tests/test_gmail.py` | Its unit tests, against a fake Gmail. |

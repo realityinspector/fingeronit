@@ -35,6 +35,8 @@ This directory is fingeronit: a Touch ID lock in front of a personal mail CLI (H
 - **Approval:** do not approve anything on your human's behalf, type into their Terminal, or raise Touch ID prompts.
 - **Code and settings:** do not edit fingeronit's files, including `lockenv.cfg` and `lockenv.local.cfg`, in a checkout your human uses for real mail.
 
+- **The menu bar app** (`app/`, `bin/build-app`, `Fingeronit.app`): never run, open, build or control it, and never run `bin/fingeronit desk --app`. It is your human's replacement for the Terminal desk; only their clicks and Touch ID answer. It exposes nothing to you, and you do not need it: `ask`, `draft`, `attachments` and `sent` work the same whichever desk is open.
+
 ## Developing it
 
-Work in a separate clone. You may read and edit the source, including `lib/providers/`, `lib/job.py`, `lib/draft.py`, `lib/attach.py`, `lib/private.py`, `lib/thread.py` and `lib/local.py`, and run `bin/ux-test`. It uses stubs, a fake home and a fake keychain under `/tmp`, and ends with `ux-test ok`.
+Work in a separate clone. You may read and edit the source, including `lib/providers/`, `lib/job.py`, `lib/draft.py`, `lib/attach.py`, `lib/private.py`, `lib/thread.py` and `lib/local.py`, and run `bin/ux-test`. The app is built in a separate clone with `bin/build-app` (compiles only `app/`; never touches `bin/finger-touch`); `bin/build-app --test` runs its self-test. It uses stubs, a fake home and a fake keychain under `/tmp`, and ends with `ux-test ok`.

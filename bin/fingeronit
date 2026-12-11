@@ -31,7 +31,7 @@ TOUCH="$BIN/finger-touch"
 LIVE="$ROOT/var/live"
 INSTANCES="$ROOT/var/instances"
 DEFAULT_NAME="temp"
-FINGERONIT_VERSION="0.11.0"
+FINGERONIT_VERSION="0.12.0"
 SELF_MTIME="$(stat -f %m "$BIN/fingeronit" 2>/dev/null || printf 0)"
 EXAMPLE_SENDER="news@example.com"
 EXPORT_AUTO=0
@@ -856,6 +856,7 @@ open_sealed() {
     reason="[$TOUCH_CODE] $reason"
   fi
   { printf 'Touch ID code %s. Approve only a prompt that shows it.\n' "$TOUCH_CODE" > /dev/tty; } 2> /dev/null || true
+  desk_event touch_code "code=$TOUCH_CODE" for=request
   TOUCH_CODE=""
   dir="$(instance_dir "$name")"
   [[ -f "$dir/sealed.box" ]] || { fail "instance $name has no seal. Sign in first." || return $?; }
@@ -3843,10 +3844,79 @@ desk_reply() {
   { printf '%s\n' "$code"; printf '%s\n' "$body"; } > "$tmp"
   chmod 600 "$tmp"
   mv -f "$tmp" "$DESK_DIR/out/$id.json"
+  if [[ "$DESK_APP" -eq 1 ]]; then
+    local why
+    why="$(printf '%s' "$body" | json_get error 2> /dev/null || true)"
+    [[ -n "$why" ]] || why="$(printf '%s' "$body" | json_get refused 2> /dev/null || true)"
+    case "$code" in
+      0) desk_event result "id=${id:0:6}" outcome=sent "message=Sent to the agent." ;;
+      3) case "$why" in
+           *kept*) desk_event result "id=${id:0:6}" outcome=kept "message=Kept. The agent got nothing." ;;
+           *) desk_event result "id=${id:0:6}" outcome=said_no "message=Said no. The agent was told." ;;
+         esac ;;
+      *) desk_event result "id=${id:0:6}" outcome=failed "message=${why:-failed}" ;;
+    esac
+  fi
   "$PYTHON3" -I "$NUDGE_PY" done "$DESK_DIR" "$id" 2> /dev/null || true
 }
 
+# The menu bar app (app/) runs this desk in a pseudo-terminal with --app. Then
+# each step also prints one line: an ASCII record separator (0x1e) and a JSON
+# object, so the app can show what the terminal shows. Nothing else changes:
+# the prompts still read from the terminal, and without --app nothing is printed.
+# desk_event TYPE k=text k:=json k=@-  (@- reads the text from stdin)
+DESK_APP=0
+desk_event() {
+  [[ "$DESK_APP" -eq 1 ]] || return 0
+  "$PYTHON3" -I -c 'import json, re, sys
+ev = {"event": sys.argv[1]}
+clean = lambda t: re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", t))
+for a in sys.argv[2:]:
+    if re.match(r"^[a-z_]+:=", a):
+        k, v = a.split(":=", 1)
+        ev[k] = json.loads(v)
+    else:
+        k, v = a.split("=", 1)
+        ev[k] = clean(sys.stdin.read()) if v == "@-" else clean(v)
+sys.stdout.write("\x1e" + json.dumps(ev) + "\n")
+sys.stdout.flush()' "$@" 2> /dev/null || true
+}
+
+# ask, announcing the question to the app first: KIND names it, KEYS (JSON) are
+# the answers the app may send. The terminal prompt is unchanged.
+desk_ask() {
+  local __kind="$1" __keys="$2"
+  shift 2
+  desk_event prompt "q=$__kind" "keys:=$__keys"
+  ask "$@"
+}
+
+# The approve question. In the app only, "lN" (N = 1 to 24) turns lazy-trusted
+# on for N hours first, behind its own Touch ID, then approves this request;
+# a cancelled or refused gate asks again. Anywhere else it is a plain ask.
+desk_approve() {
+  local __out="$1" __a __h
+  while true; do
+    desk_ask approve '["y","n","l1-24"]' __a "Approve with Touch ID? [y/N] " || __a=""
+    if [[ "$DESK_APP" -eq 1 && "$__a" =~ ^[lL]([0-9]{1,2})$ ]]; then
+      __h="$(desk_lazy_hours "${BASH_REMATCH[1]}" || true)"
+      if [[ -n "$__h" ]]; then
+        desk_lazy_on "$__h" panel
+        if desk_lazy; then
+          DESK_LAZY_NOW=lazy
+          printf -v "$__out" '%s' y
+          return 0
+        fi
+      fi
+      continue
+    fi
+    printf -v "$__out" '%s' "$__a"
+    return 0
+  done
+}
+
 desk_waiting() {
+  desk_event waiting "lazy_until:=$(desk_lazy && printf '%s' "$DESK_LAZY_UNTIL" || printf 0)"
   printf '\nWaiting for agent requests on %s (%s). q closes the desk.\n' "$DESK_NAME" "$(provider_title)"
   if desk_lazy; then
     printf 'Lazy-trusted until %s: requests go straight to Touch ID. l ends it now.\n' "$(date -r "$DESK_LAZY_UNTIL" '+%a %H:%M')"
@@ -3876,6 +3946,7 @@ desk_lazy_off() {
   DESK_LAZY_UNTIL=0
   audit "$DESK_NAME" desk lazy-off "why=$1"
   printf '\n\033[1mLazy-trusted mode is off\033[0m (%s). Each request asks for y again.\n' "$2"
+  desk_event lazy on:=false until:=0 "why=$1"
 }
 
 # Once a second from the desk's loop: fall back out when the time is up.
@@ -3905,17 +3976,20 @@ desk_lazy_on() {
   local h="$1" how="$2" st=0
   touch_code_new
   { printf 'Touch ID code %s. Approve only a prompt that shows it.\n' "$TOUCH_CODE" > /dev/tty; } 2> /dev/null || true
+  desk_event touch_code "code=$TOUCH_CODE" for=lazy
   "$TOUCH" drop "$LAZY_GATE_ACCOUNT" -- \
     "[$TOUCH_CODE] Turn on lazy-trusted for ${h}h: Touch ID alone approves agent requests" 2> /dev/null || st=$?
   TOUCH_CODE=""
   if [[ "$st" -ne 0 ]]; then
     audit "$DESK_NAME" desk lazy-refused "hours=$h" "from=$how" "touch=$st"
     printf 'Lazy-trusted mode stays off: Touch ID was %s.\n' "$([[ "$st" -eq 77 ]] && printf cancelled || printf 'not confirmed')"
+    desk_event lazy on:=false until:=0 why=refused
     return 0
   fi
   DESK_LAZY_UNTIL=$(( $(date +%s) + h * DESK_LAZY_HOUR ))
   audit "$DESK_NAME" desk lazy-on "hours=$h" "from=$how"
   printf 'Lazy-trusted mode is on for %s hour%s.\n' "$h" "$([[ "$h" -eq 1 ]] || printf s)"
+  desk_event lazy on:=true "until:=$DESK_LAZY_UNTIL" "why=$how"
 }
 
 # l at the desk, or LAZY typed out (its first letter opens the question and the
@@ -3928,7 +4002,7 @@ desk_lazy_key() {
     return 0
   fi
   desk_lazy_explain
-  ask a "For how many hours (1-24, Enter = not now)? " || a=""
+  desk_ask lazy_hours '["1-24"]' a "For how many hours (1-24, Enter = not now)? " || a=""
   a="$(printf '%s' "$a" | tr '[:upper:]' '[:lower:]')"
   typed=0
   if [[ "$a" == azy* ]]; then
@@ -3938,7 +4012,7 @@ desk_lazy_key() {
   a="${a#"${a%%[![:space:]]*}"}"
   # LAZY alone (now "azy" stripped to nothing): ask for the hours once more.
   if [[ -z "$a" && "$typed" == 1 ]]; then
-    ask a "LAZY: for how many hours (1-24, Enter = not now)? " || a=""
+    desk_ask lazy_hours '["1-24"]' a "LAZY: for how many hours (1-24, Enter = not now)? " || a=""
   fi
   h="$(desk_lazy_hours "$a" || true)"
   if [[ -n "$h" ]]; then
@@ -4178,12 +4252,13 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
   printf '\n\033[1mAn agent asks:\033[0m\n'
   printf '%s' "$job" | job_py describe "$ROOT/lockenv.cfg"
   printf '\n'
+  [[ "$DESK_APP" -ne 1 ]] || printf '%s' "$job" | job_py describe "$ROOT/lockenv.cfg" | desk_event request kind=ask "id=${id:0:6}" "lazy:=$([[ -n "$DESK_LAZY_NOW" ]] && printf true || printf false)" text=@-
   yn=""
   if [[ -n "$DESK_LAZY_NOW" ]]; then
     desk_lazy_note
     yn=y
   else
-    ask yn "Approve with Touch ID? [y/N] " || yn=""
+    desk_approve yn
   fi
   if [[ "$yn" != y && "$yn" != Y && "$yn" != yes ]]; then
     desk_reply "$id" 3 '{"ok": false, "error": "your human said no"}'
@@ -4200,7 +4275,7 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
     desk_lazy_failed "$id" "$st" lookup && return 0
     yn=""
     if kill -0 "$waiter" 2> /dev/null; then
-      ask yn "$(printf 'That did not run: %s. Try again? [y/N] ' "$(desk_failed_text "$st")")" || yn=""
+      desk_ask retry '["y","n"]' yn "$(printf 'That did not run: %s. Try again? [y/N] ' "$(desk_failed_text "$st")")" || yn=""
     fi
     if [[ "$yn" != y && "$yn" != Y && "$yn" != yes ]]; then
       desk_reply "$id" "$st" "$(printf '{"ok": false, "error": "the lookup did not run: %s"}' "$(desk_failed_text "$st")")"
@@ -4211,6 +4286,7 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
   done
   printf '\n\033[1mThis is what would go to the agent:\033[0m\n'
   printf '%s' "$DESK_ANSWER" | job_py review
+  [[ "$DESK_APP" -ne 1 ]] || printf '%s' "$DESK_ANSWER" | job_py review | desk_event review kind=ask "id=${id:0:6}" "note=$DESK_PRIVATE" text=@-
   if [[ -n "$DESK_PRIVATE" ]]; then
     printf '\n\033[1mWithheld as private, for you only (the agent gets the counts):\033[0m\n%s\n' "$DESK_PRIVATE"
   fi
@@ -4221,7 +4297,7 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
   if [[ -n "$DESK_LAZY_NOW" ]]; then
     yn=y
   elif [[ "$released" =~ ^[1-9][0-9]*$ ]]; then
-    ask yn "Send this to the agent? [y = yes, f = yes but without the released forwards, N = no] " || yn=""
+    desk_ask send '["y","f","n"]' yn "Send this to the agent? [y = yes, f = yes but without the released forwards, N = no] " || yn=""
     if [[ "$yn" == f || "$yn" == F ]]; then
       DESK_ANSWER="$(printf '%s' "$DESK_ANSWER" | job_py drop-released)" || DESK_ANSWER=""
       if [[ -n "$DESK_ANSWER" ]]; then
@@ -4233,7 +4309,7 @@ print(w if isinstance(w, int) and not isinstance(w, bool) else "")' 2> /dev/null
       fi
     fi
   else
-    ask yn "Send this to the agent? [y/N] " || yn=""
+    desk_ask send '["y","n"]' yn "Send this to the agent? [y/N] " || yn=""
   fi
   if [[ "$yn" == y || "$yn" == Y || "$yn" == yes ]]; then
     desk_reply "$id" 0 "$DESK_ANSWER"
@@ -4326,6 +4402,7 @@ desk_take_draft() {
     printf '\n\033[1mAn agent wants to leave a draft:\033[0m\n'
     printf '%s' "$job" | draft_py describe
     printf '\n'
+    [[ "$DESK_APP" -ne 1 ]] || printf '%s' "$job" | draft_py describe | desk_event request kind=draft "id=${id:0:6}" "lazy:=$([[ -n "$DESK_LAZY_NOW" ]] && printf true || printf false)" text=@-
     yn=""
     if [[ -n "$DESK_LAZY_NOW" ]]; then
       # Lazy: a yes for this draft only. Folders are never allowed for good unasked.
@@ -4333,7 +4410,7 @@ desk_take_draft() {
       yn=y
       break
     fi
-    ask yn "$prompt" || yn=""
+    desk_ask draft "$([[ -n "$outside" ]] && printf '["y","a","n"]' || printf '["y","n"]')" yn "$prompt" || yn=""
     if [[ -n "$outside" && ( "$yn" == a || "$yn" == A ) ]]; then
       always=1
       yn=y
@@ -4486,12 +4563,13 @@ desk_take_sent() {
   printf '\n\033[1mAn agent asks whether a draft it left was sent:\033[0m\n'
   printf '%s' "$job" | draft_py sent-describe
   printf '\n'
+  [[ "$DESK_APP" -ne 1 ]] || printf '%s' "$job" | draft_py sent-describe | desk_event request kind=sent "id=${id:0:6}" "lazy:=$([[ -n "$DESK_LAZY_NOW" ]] && printf true || printf false)" text=@-
   yn=""
   if [[ -n "$DESK_LAZY_NOW" ]]; then
     desk_lazy_note
     yn=y
   else
-    ask yn "Approve with Touch ID? [y/N] " || yn=""
+    desk_approve yn
   fi
   if [[ "$yn" != y && "$yn" != Y && "$yn" != yes ]]; then
     desk_reply "$id" 3 '{"ok": false, "error": "your human said no"}'
@@ -4508,7 +4586,7 @@ desk_take_sent() {
     desk_lazy_failed "$id" "$st" check && return 0
     yn=""
     if kill -0 "$waiter" 2> /dev/null; then
-      ask yn "$(printf 'That did not run: %s. Try again? [y/N] ' "$(desk_failed_text "$st")")" || yn=""
+      desk_ask retry '["y","n"]' yn "$(printf 'That did not run: %s. Try again? [y/N] ' "$(desk_failed_text "$st")")" || yn=""
     fi
     if [[ "$yn" != y && "$yn" != Y && "$yn" != yes ]]; then
       desk_reply "$id" "$st" "$(printf '{"ok": false, "error": "the check did not run: %s"}' "$(desk_failed_text "$st")")"
@@ -4522,11 +4600,12 @@ desk_take_sent() {
   printf '\n\033[1mThis is what would go to the agent:\033[0m\n'
   printf '%s' "$DESK_SENT_OUT" | draft_py sent-show
   printf '\n'
+  [[ "$DESK_APP" -ne 1 ]] || printf '%s' "$DESK_SENT_OUT" | draft_py sent-show | desk_event review kind=sent "id=${id:0:6}" text=@-
   yn=""
   if [[ -n "$DESK_LAZY_NOW" ]]; then
     yn=y
   else
-    ask yn "Send this to the agent? [y/N] " || yn=""
+    desk_ask send '["y","n"]' yn "Send this to the agent? [y/N] " || yn=""
   fi
   if [[ "$yn" == y || "$yn" == Y || "$yn" == yes ]]; then
     desk_reply "$id" 0 "$DESK_SENT_OUT"
@@ -4628,12 +4707,13 @@ desk_take_attach() {
   printf '\n\033[1mAn agent asks for attachments:\033[0m\n'
   printf '%s' "$job" | attach_py describe
   printf '\n'
+  [[ "$DESK_APP" -ne 1 ]] || printf '%s' "$job" | attach_py describe | desk_event request kind=attach "id=${id:0:6}" "lazy:=$([[ -n "$DESK_LAZY_NOW" ]] && printf true || printf false)" text=@-
   yn=""
   if [[ -n "$DESK_LAZY_NOW" ]]; then
     desk_lazy_note
     yn=y
   else
-    ask yn "Approve with Touch ID? [y/N] " || yn=""
+    desk_approve yn
   fi
   if [[ "$yn" != y && "$yn" != Y && "$yn" != yes ]]; then
     desk_reply "$id" 3 '{"ok": false, "error": "your human said no"}'
@@ -4658,7 +4738,7 @@ desk_take_attach() {
     desk_lazy_failed "$id" "$st" fetch && return 0
     yn=""
     if kill -0 "$waiter" 2> /dev/null; then
-      ask yn "$(printf 'That did not run: %s. Try again? [y/N] ' "$(desk_failed_text "$st")")" || yn=""
+      desk_ask retry '["y","n"]' yn "$(printf 'That did not run: %s. Try again? [y/N] ' "$(desk_failed_text "$st")")" || yn=""
     fi
     if [[ "$yn" != y && "$yn" != Y && "$yn" != yes ]]; then
       desk_reply "$id" "$st" "$(printf '{"ok": false, "error": "the fetch did not run: %s"}' "$(desk_failed_text "$st")")"
@@ -4673,12 +4753,13 @@ desk_take_attach() {
   if [[ "$DESK_ATTACH_HELD" -gt 0 ]]; then
     printf '  (%s attachment%s of private messages left out; the agent is not told)\n' "$DESK_ATTACH_HELD" "$([[ "$DESK_ATTACH_HELD" -eq 1 ]] || printf s)"
   fi
+  [[ "$DESK_APP" -ne 1 ]] || printf '%s' "$out" | attach_py show | desk_event review kind=attach "id=${id:0:6}" "note=$([[ "$DESK_ATTACH_HELD" -gt 0 ]] && printf '%s attachment(s) of private messages left out' "$DESK_ATTACH_HELD")" text=@-
   printf '\n'
   yn=""
   if [[ -n "$DESK_LAZY_NOW" ]]; then
     yn=y
   else
-    ask yn "Send these to the agent? [y/N] " || yn=""
+    desk_ask send '["y","n"]' yn "Send these to the agent? [y/N] " || yn=""
   fi
   if [[ "$yn" == y || "$yn" == Y || "$yn" == yes ]]; then
     dest="$AGENT_FILES/$(printf '%s' "$job" | json_get thread)-${id:0:6}"
@@ -5006,7 +5087,8 @@ cmd_desk_args() {
       --lazy=*)
         DESK_START_LAZY="$(desk_lazy_hours "${1#--lazy=}")" || die "--lazy takes 1 to 24 hours"
         ;;
-      -*) die "desk: unknown flag $1 (fingeronit desk [--lazy [HOURS]] [NAME])" ;;
+      --app) DESK_APP=1 ;;
+      -*) die "desk: unknown flag $1 (fingeronit desk [--app] [--lazy [HOURS]] [NAME])" ;;
       *) name="$1" ;;
     esac
     shift
@@ -5032,13 +5114,14 @@ cmd_desk() {
   printf '(In lazy-trusted mode the desk raises them itself; each one names what goes to the agent.)\n'
   if [[ "$DESK_START_LAZY" == ask ]]; then
     desk_lazy_explain
-    ask a "For how many hours (1-24, Enter = not now)? " || a=""
+    desk_ask lazy_hours '["1-24"]' a "For how many hours (1-24, Enter = not now)? " || a=""
     DESK_START_LAZY="$(desk_lazy_hours "$a" || true)"
     [[ -n "$DESK_START_LAZY" ]] || printf 'Not turned on.\n'
   fi
   if [[ -n "$DESK_START_LAZY" ]]; then
     desk_lazy_on "$DESK_START_LAZY" start
   fi
+  desk_event ready "name=$name" "provider=$PROVIDER" "version=$FINGERONIT_VERSION"
   desk_waiting
   while true; do
     desk_sweep_out
@@ -5082,6 +5165,7 @@ cmd_desk() {
   [[ "$DESK_LAZY_UNTIL" -eq 0 ]] || audit "$name" desk lazy-off why=desk-closed
   desk_close
   printf 'Desk closed. Agents cannot ask until you open it again.\n'
+  desk_event closed
 }
 
 sweep_tmp_leftovers() {

@@ -1,0 +1,60 @@
+#!/bin/bash
+# Build the menu bar app (app/) into app/build/Fingeronit.app and ad-hoc sign it.
+#
+#   bin/build-app          compile and sign
+#   bin/build-app --test   also run the app's self-test and the desk --app tests
+#
+# This compiles only app/Sources. It never builds, changes or signs
+# bin/finger-touch or lib/FingerTouch.swift (the login keychain trusts that exact
+# binary), and the app it makes never touches the keychain, var/ or the seal.
+# Needs macOS 13+ and the Xcode command line tools (swiftc, codesign).
+set -euo pipefail
+umask 022
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+
+say() { printf '%s\n' "$1"; }
+die() { printf 'build-app: %s\n' "$1" >&2; exit 1; }
+
+TEST=0
+for arg in "$@"; do
+  case "$arg" in
+    --test) TEST=1 ;;
+    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown option: $arg (try --help)" ;;
+  esac
+done
+
+[[ "$(uname -s)" == Darwin ]] || die "the app only runs on macOS."
+for tool in swiftc codesign; do
+  command -v "$tool" > /dev/null 2>&1 || die "$tool not found. Run: xcode-select --install"
+done
+
+HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd "$HERE"
+for f in app/Info.plist app/Sources/main.swift bin/fingeronit; do
+  [[ -f "$f" ]] || die "missing $HERE/$f. Is this a complete checkout?"
+done
+
+VERSION="$(sed -n 's/^FINGERONIT_VERSION="\(.*\)"$/\1/p' bin/fingeronit | sed -n 1p)"
+[[ -n "$VERSION" ]] || die "could not read FINGERONIT_VERSION from bin/fingeronit"
+ARCH="$(uname -m)"
+APP="$HERE/app/build/Fingeronit.app"
+EXE="$APP/Contents/MacOS/Fingeronit"
+mkdir -p "$APP/Contents/MacOS"
+
+say "Compiling app/Sources ($ARCH, macOS 13+)..."
+swiftc -swift-version 5 -O -target "$ARCH-apple-macos13.0" app/Sources/*.swift -o "$EXE"
+cp app/Info.plist "$APP/Contents/Info.plist"
+PB=/usr/libexec/PlistBuddy
+"$PB" -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
+"$PB" -c "Set :FingeronitDefaultRoot $HERE" "$APP/Contents/Info.plist"
+codesign --force --sign - "$APP" > /dev/null 2>&1 || die "codesign failed"
+say "Built $APP ($VERSION), ad-hoc signed. Default folder: $HERE"
+
+if [[ "$TEST" -eq 1 ]]; then
+  say "Self-test..."
+  "$EXE" --selftest
+  say "desk --app protocol and the app against a stub desk..."
+  FINGERONIT_APP_BIN="$EXE" UX_ONLY=app "$HERE/bin/ux-test"
+fi
+say "Open it with: open $APP"

@@ -2087,6 +2087,187 @@ def lazy_desk(root):
     must(code != 0 and "--lazy takes 1 to 24 hours" in text, "desk --lazy 30 was not refused: %s %s" % (code, text))
     del os.environ["FINGERONIT_LAZY_HOUR_SECONDS"]
 
+def events_of(text):
+    import json
+    return [json.loads(piece.split("\n", 1)[0]) for piece in text.split("\x1e")[1:]]
+
+def app_desk(root):
+    """desk --app: the same desk, plus one \\x1e JSON line per step for the menu bar app."""
+    import json, re
+    hour = 8
+    os.environ["FINGERONIT_LAZY_HOUR_SECONDS"] = str(hour)
+    state = {}
+    def spawn_ask(kind):
+        def go(root, slice_):
+            state["p"] = ask_cmd(root, *(GOOD + ["--max", "2", "--read"]), wait=False)
+        return go
+    def finish(want_code):
+        def go(root, slice_):
+            out, _ = state["p"].communicate(timeout=20)
+            must(state["p"].returncode == want_code, "ask exit %s: %s" % (state["p"].returncode, out))
+        return go
+    def again(root, slice_):
+        state["p"] = ask_cmd(root, *(GOOD + ["--max", "2", "--read"]), wait=False)
+    def named(evs, name):
+        return [e for e in evs if e["event"] == name]
+    def kinds(evs):
+        return [e["event"] for e in evs]
+
+    # Stepped: approve, Touch ID, review, send; then a no; then kept.
+    steps = [
+        {"wait": "Waiting for agent requests", "check": spawn_ask("ask")},
+        {"wait": "Approve with Touch ID? [y/N] ", "send": "y\r"},
+        {"wait": "Send this to the agent? [y/N] ", "send": "y\r"},
+        {"wait": "Sent.", "check": finish(0)},
+        {"wait": "Waiting for agent requests", "check": again},
+        {"wait": "Approve with Touch ID? [y/N] ", "send": "n\r"},
+        {"wait": "Said no.", "check": finish(3)},
+        {"wait": "Waiting for agent requests", "check": again},
+        {"wait": "Approve with Touch ID? [y/N] ", "send": "y\r"},
+        {"wait": "Send this to the agent? [y/N] ", "send": "n\r"},
+        {"wait": "Kept.", "check": finish(3)},
+        {"wait": "Waiting for agent requests", "send": "q"},
+        {"wait": "Desk closed."},
+    ]
+    code, text = drive(root, ["desk", "--app"], steps, 90)
+    must(code == 0, "desk --app exit %s: %s" % (code, text))
+    evs = events_of(text)
+    ks = kinds(evs)
+    want = ["ready", "waiting", "request", "prompt", "touch_code", "review", "prompt", "result", "waiting",
+            "request", "prompt", "result", "waiting",
+            "request", "prompt", "touch_code", "review", "prompt", "result", "waiting", "closed"]
+    must(ks == want, "event order: %s" % ks)
+    ready = evs[0]
+    must(ready["name"] == "temp" and re.match(r"^\d+\.\d+\.\d+$", ready["version"]), "ready: %s" % ready)
+    must(evs[1]["lazy_until"] == 0, "waiting: %s" % evs[1])
+    req = evs[2]
+    must(req["kind"] == "ask" and re.match(r"^[0-9a-f]{6}$", req["id"]) and req["lazy"] is False and
+         "Find the alpha note News sent me" in req["text"] and "\x1b" not in req["text"], "request: %s" % req)
+    must(evs[3] == {"event": "prompt", "q": "approve", "keys": ["y", "n", "l1-24"]}, "prompt: %s" % evs[3])
+    code_ = evs[4]["code"]
+    must(re.match(r"^[A-Z0-9]{4}$", code_) and evs[4]["for"] == "request", "touch_code: %s" % evs[4])
+    must("Touch ID code %s." % code_ in text, "the code in the event is not the code on the terminal")
+    must("Alpha note" in evs[5]["text"] and "Beta note" not in evs[5]["text"], "review: %s" % evs[5])
+    must(evs[6] == {"event": "prompt", "q": "send", "keys": ["y", "n"]}, "send prompt: %s" % evs[6])
+    must(evs[7]["outcome"] == "sent" and evs[7]["id"] == req["id"], "result: %s" % evs[7])
+    must(named(evs, "result")[1]["outcome"] == "said_no" and named(evs, "result")[2]["outcome"] == "kept",
+         "results: %s" % named(evs, "result"))
+    # Every event is one line, and the human-readable text is still all there.
+    must("An agent asks:" in text and "This is what would go to the agent:" in text, "the terminal text changed")
+
+    # Lazy: turned on with keys, behind Touch ID; no approve or send prompt; expires.
+    reasons = os.path.join(root, "var", "touch-reasons.log")
+    steps = [
+        {"wait": "Waiting for agent requests", "send": "l"},
+        {"wait": "(1-24, Enter = not now)? ", "send": "1\r"},
+        {"wait": "Lazy-trusted mode is on for 1 hour.", "check": lambda r, s: must(
+            "Turn on lazy-trusted for 1h" in open(reasons).read().splitlines()[-1], "no Touch ID gate for lazy")},
+        {"wait": "l ends it now.", "check": spawn_ask("ask")},
+        {"wait": "Lazy-trusted: no y needed."},
+        {"wait": "Sent.", "check": finish(0)},
+        {"wait": "Lazy-trusted mode is off"},
+        {"wait": "Type LAZY (or just l)", "send": "q"},
+        {"wait": "Desk closed."},
+    ]
+    t0 = time.time()
+    code, text = drive(root, ["desk", "--app"], steps, 90)
+    must(code == 0, "lazy desk --app exit %s: %s" % (code, text))
+    evs = events_of(text)
+    ks = kinds(evs)
+    must("prompt" in ks and [e["q"] for e in named(evs, "prompt")] == ["lazy_hours"],
+         "lazy mode asked more than the hours: %s" % [e for e in evs if e["event"] == "prompt"])
+    must(named(evs, "prompt")[0]["keys"] == ["1-24"], "lazy prompt keys")
+    tc = named(evs, "touch_code")
+    must([t["for"] for t in tc] == ["lazy", "request"], "touch codes: %s" % tc)
+    on = [e for e in named(evs, "lazy") if e["on"]]
+    must(len(on) == 1 and on[0]["why"] == "desk" and abs(on[0]["until"] - (t0 + hour)) < 60, "lazy on: %s" % on)
+    r = named(evs, "request")[0]
+    must(r["lazy"] is True and named(evs, "review") and named(evs, "result")[0]["outcome"] == "sent", "lazy request")
+    must(any(e["event"] == "waiting" and e["lazy_until"] == on[0]["until"] for e in evs), "waiting lacks lazy_until")
+    off = [e for e in named(evs, "lazy") if not e["on"]]
+    must(len(off) == 1 and off[0]["why"] == "expired", "lazy expiry: %s" % off)
+    must(ks[-1] == "closed", "last event: %s" % ks[-1])
+
+    # Started lazy, a cancelled gate, and ended by key.
+    open(os.path.join(root, "var", "cancel-touch-once"), "w").close()
+    code, text = drive(root, ["desk", "--app", "--lazy", "1"], [
+        {"wait": "Lazy-trusted mode stays off: Touch ID was cancelled."},
+        {"wait": "Type LAZY (or just l)", "send": "q"},
+        {"wait": "Desk closed."}], 60)
+    evs = events_of(text)
+    must(code == 0 and [(e["on"], e["why"]) for e in named(evs, "lazy")] == [(False, "refused")], "refused gate: %s" % evs)
+    code, text = drive(root, ["desk", "--app", "--lazy", "1"], [
+        {"wait": "l ends it now.", "send": "l"},
+        {"wait": "Lazy-trusted mode is off"},
+        {"wait": "Type LAZY (or just l)", "send": "q"},
+        {"wait": "Desk closed."}], 60)
+    evs = events_of(text)
+    must([(e["on"], e["why"]) for e in named(evs, "lazy")] == [(True, "start"), (False, "ended")], "start lazy: %s" % evs)
+
+
+    # From the panel: lN at the approve question. A cancelled Touch ID gate asks again.
+    steps = [
+        {"wait": "Waiting for agent requests", "check": spawn_ask("ask")},
+        {"wait": "Approve with Touch ID? [y/N] ", "check": lambda r, s: open(os.path.join(r, "var", "cancel-touch-once"), "w").close(),
+         "send": "l1\r"},
+        {"wait": "Lazy-trusted mode stays off: Touch ID was cancelled."},
+        {"wait": "Approve with Touch ID? [y/N] ", "send": "l1\r"},
+        {"wait": "Lazy-trusted mode is on for 1 hour."},
+        {"wait": "Sent.", "check": finish(0)},
+        {"wait": "Lazy-trusted mode is off", "check": lambda r, s: None},
+        {"wait": "Type LAZY (or just l)", "send": "q"},
+        {"wait": "Desk closed."},
+    ]
+    code, text = drive(root, ["desk", "--app"], steps, 90)
+    must(code == 0, "panel lazy exit %s: %s" % (code, text))
+    evs = events_of(text)
+    must([e["q"] for e in named(evs, "prompt")] == ["approve", "approve"], "prompts: %s" % named(evs, "prompt"))
+    must([(e["on"], e["why"]) for e in named(evs, "lazy")] == [(False, "refused"), (True, "panel"), (False, "expired")],
+         "lazy events: %s" % named(evs, "lazy"))
+    must([t["for"] for t in named(evs, "touch_code")] == ["lazy", "lazy", "request"], "codes: %s" % named(evs, "touch_code"))
+    must(named(evs, "result")[0]["outcome"] == "sent", "panel lazy result")
+
+    # Without --app: not one record separator, and the same words.
+    del os.environ["FINGERONIT_LAZY_HOUR_SECONDS"]
+    code, text = drive(root, ["desk"], [
+        {"wait": "Waiting for agent requests", "check": spawn_ask("ask")},
+        {"wait": "Approve with Touch ID? [y/N] ", "send": "y\r"},
+        {"wait": "Send this to the agent? [y/N] ", "send": "y\r"},
+        {"wait": "Sent.", "check": finish(0)},
+        {"wait": "Waiting for agent requests", "send": "q"},
+        {"wait": "Desk closed."}], 60)
+    must(code == 0 and "\x1e" not in text and '"event"' not in text, "a plain desk printed events: %r" % text[:300])
+
+def app_swift(root):
+    """The Swift app's pty runner and state machine against a real desk (stub root): the app
+    binary answers with the panel's own button logic while an agent's ask waits."""
+    import json, subprocess
+    binary = os.environ["FINGERONIT_APP_BIN"]
+    ddir = os.environ["FINGERONIT_DESK_DIR"]
+    os.environ["FINGERONIT_LAZY_HOUR_SECONDS"] = "20"
+    def run(mode):
+        app = subprocess.Popen([binary, "--selftest-desk", root, "temp", mode], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+        end = time.time() + 30
+        while not os.path.exists(os.path.join(ddir, "desk.pid")) and time.time() < end:
+            time.sleep(0.2)
+        must(os.path.exists(os.path.join(ddir, "desk.pid")), "the app did not open a desk")
+        time.sleep(1)
+        p = ask_cmd(root, *(GOOD + ["--max", "2", "--read"]), wait=False)
+        out, _ = p.communicate(timeout=60)
+        text, _ = app.communicate(timeout=60)
+        return p.returncode, out.decode(), text.decode()
+    code, out, text = run("approve")
+    must(code == 0 and "Alpha note" in out, "app approve: %s %s %s" % (code, out, text))
+    must("exit=0 outcome=sent" in text and "prompt:approve" in text and "prompt:send" in text and "code:request:4" in text, "app approve events: " + text)
+    code, out, text = run("deny")
+    must(code == 3 and "said no" in out and "outcome=said_no" in text, "app deny: %s %s %s" % (code, out, text))
+    code, out, text = run("keep")
+    must(code == 3 and "kept" in out and "outcome=kept" in text, "app keep: %s %s %s" % (code, out, text))
+    code, out, text = run("lazy3")
+    must(code == 0 and "lazy:true:panel" in text and "code:lazy:4" in text and "prompt:send" not in text, "app lazy: %s %s %s" % (code, out, text))
+    del os.environ["FINGERONIT_LAZY_HOUR_SECONDS"]
+
 def draft_cmd(root, *args, wait=True, stdin=None):
     import subprocess
     p = subprocess.Popen([os.path.join(root, "fingeronit"), "draft", *args],
@@ -2508,7 +2689,7 @@ if __name__ == "__main__":
      "signin-gmail": signin_gmail, "login-cli": login_cli, "gmail-export": gmail_export,
      "gmail-session": gmail_session, "desk": desk, "drafts": drafts, "desk-gone": desk_gone, "desk-orphan": desk_orphan,
      "local-nl": local_nl, "nudge": nudge, "sentcheck": sentcheck, "private": private_desk,
-     "lazy": lazy_desk}[name](root)
+     "lazy": lazy_desk, "app": app_desk, "appswift": app_swift}[name](root)
 PY
   chmod 700 "$1"
 }
@@ -2516,6 +2697,19 @@ PY
 pass() { printf 'pass  %s\n' "$1"; }
 
 bash -n "$SRC"
+
+if [[ "${UX_ONLY:-}" == app ]]; then
+  make_root
+  python3 "$ROOT/drive.py" "$ROOT" signin
+  python3 "$ROOT/drive.py" "$ROOT" app
+  pass "desk --app: events for ask, no, kept, lazy on and off, none without --app"
+  if [[ -n "${FINGERONIT_APP_BIN:-}" ]]; then
+    python3 "$ROOT/drive.py" "$ROOT" appswift
+    pass "the Swift app: pty desk, panel answers, lazy from the panel"
+  fi
+  printf 'ux-test app ok\n'
+  exit 0
+fi
 
 make_root
 root="$ROOT"
@@ -2619,6 +2813,8 @@ root="$ROOT"
 python3 "$root/drive.py" "$root" signin
 python3 "$root/drive.py" "$root" lazy
 pass "lazy-trusted: a desk key, Touch ID only, the prompt names what goes out, Cancel is a no, it ends by itself"
+python3 "$root/drive.py" "$root" app
+pass "desk --app: events for ask, no, kept, lazy on and off, none without --app"
 
 make_root
 root="$ROOT"

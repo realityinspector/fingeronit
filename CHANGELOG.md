@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.0 (2026-12-11)
+
+- **Menu bar app.** `app/` and `bin/build-app` (`--test` runs the tests): a macOS menu bar app that replaces the Terminal window holding the desk. It runs the existing desk, `bash bin/fingeronit desk --app`, inside a pseudo-terminal and answers with the keys you would type, so every rule, Touch ID and the private filter are unchanged. A panel per request (the Touch ID code, then what would go to the agent: Approve / Deny, Send / Keep, drafts Save / Save and always allow / Deny), lazy-trusted from the menu or the panel (always behind the desk's Touch ID gate), Settings (instance, lazy hours, start at login, private participants, Check setup, Set up Gmail, version). No socket, URL scheme or AppleScript surface. It never touches the keychain, `var/` or the seal, and `bin/build-app` never rebuilds `bin/finger-touch`.
+- **`desk --app`.** One more line per step, prefixed with 0x1e, then JSON: `ready`, `waiting`, `request`, `prompt`, `touch_code`, `review`, `result`, `lazy`, `closed` (table in the README). Without `--app` the desk's output is unchanged. In app mode only, `lN` at the approve question turns lazy-trusted on for N hours (Touch ID first) and approves that request.
+- Tests: the event protocol, lazy through keys and from the panel, expiry, and no events without `--app`, in `bin/ux-test`.
+
 ## 0.11.0 (2026-12-11)
 
 - **`./fingeronit.sh onboard`: Gmail setup in the browser.** A one-time page on 127.0.0.1 (random port, secret path, Host and header checked, closes itself) walks through Apple's command line tools, the build, making your own Google key (a link to each Google Cloud page, in order), dropping the downloaded key file in, your private people (written to `lockenv.local.cfg`, mode 600), then sign-in. Sign-in and the seal run in the Terminal that started it, with Google's page and Touch ID as before; the key file's temp copy is overwritten and removed after. Ends with doctor's checks and a button that opens the desk. Standard library only.
