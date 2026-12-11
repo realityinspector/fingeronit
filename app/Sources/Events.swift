@@ -57,6 +57,8 @@ final class EventParser {
             }
             switch byte {
             case 0x1e:
+                // Text the desk prints from mail or an agent never carries 0x1e:
+                // draft.py, job.py and thread.safe refuse or strip control characters.
                 flushPlain()
                 event = []
             case 0x0a:
