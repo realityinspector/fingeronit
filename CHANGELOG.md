@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1 (2026-12-14)
+
+- Agent drafts: the default limit is now 12 an hour (was 5). The ceiling stays 20; `agent_drafts_per_hour` in `lockenv.local.cfg` still lowers it.
+
 ## 0.12.0 (2026-12-11)
 
 - **Menu bar app.** `app/` and `bin/build-app` (`--test` runs the tests): a macOS menu bar app that replaces the Terminal window holding the desk. It runs the existing desk, `bash bin/fingeronit desk --app`, inside a pseudo-terminal and answers with the keys you would type, so every rule, Touch ID and the private filter are unchanged. A panel per request (the Touch ID code, then what would go to the agent: Approve / Deny, Send / Keep, drafts Save / Save and always allow / Deny), lazy-trusted from the menu or the panel (always behind the desk's Touch ID gate), Settings (instance, lazy hours, start at login, private participants, Check setup, Set up Gmail, version). No socket, URL scheme or AppleScript surface. It never touches the keychain, `var/` or the seal, and `bin/build-app` never rebuilds `bin/finger-touch`.

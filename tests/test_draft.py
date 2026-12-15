@@ -146,10 +146,10 @@ class DraftTests(unittest.TestCase):
         drafts = os.path.join(self.dir, "drafts")
         now = int(time.time())
         with open(drafts, "w") as f:
-            f.write("".join("%d r%d\n" % (now - 60, i) for i in range(5)))
+            f.write("".join("%d r%d\n" % (now - 60, i) for i in range(12)))
         with tempfile.TemporaryDirectory() as s, self.assertRaises(Refused) as c:
             draft.stage(self.req(), self.lim, "/x", drafts, s, now)
-        self.assertIn("limit is 5 an hour", str(c.exception))
+        self.assertIn("limit is 12 an hour", str(c.exception))
 
     def test_result_has_no_content(self):
         with tempfile.TemporaryDirectory() as s:

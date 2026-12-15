@@ -44,7 +44,7 @@ from job import ADDRESS, Refused, cfg_lines, local_of  # noqa: E402
 CEILING = {"agent_draft_max_recipients": 20, "agent_draft_max_body": 100000,
            "agent_draft_max_files": 20, "agent_drafts_per_hour": 20}
 DEFAULTS = {"agent_draft_max_recipients": 10, "agent_draft_max_body": 20000,
-            "agent_draft_max_files": 10, "agent_drafts_per_hour": 5,
+            "agent_draft_max_files": 10, "agent_drafts_per_hour": 12,
             "agent_draft_max_mb": None}
 # The size cap is the mail service's own limit, not ours. None: no published limit.
 #   Gmail: 25 MB per message, all files together (support.google.com/mail/answer/6584).

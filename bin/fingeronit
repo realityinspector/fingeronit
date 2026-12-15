@@ -31,7 +31,7 @@ TOUCH="$BIN/finger-touch"
 LIVE="$ROOT/var/live"
 INSTANCES="$ROOT/var/instances"
 DEFAULT_NAME="temp"
-FINGERONIT_VERSION="0.12.0"
+FINGERONIT_VERSION="0.12.1"
 SELF_MTIME="$(stat -f %m "$BIN/fingeronit" 2>/dev/null || printf 0)"
 EXAMPLE_SENDER="news@example.com"
 EXPORT_AUTO=0
@@ -3532,7 +3532,7 @@ attachment's name, path, size and hash, then approves with Touch ID, edits the
 body, or says no. The files attached are copies taken when your human saw them.
 
 Limits (lockenv.cfg): 10 recipients, 20000 characters of body, 10 files,
-5 drafts an hour. Size: the mail service's own limit. HEY publishes none (it
+12 drafts an hour. Size: the mail service's own limit. HEY publishes none (it
 sends big files as download links); Gmail's is 25 MB per message. Over a limit,
 the refusal names the file that tipped it: offer a link to it instead.
 
